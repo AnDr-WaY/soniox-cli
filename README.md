@@ -32,6 +32,12 @@ A Rust command-line client for [Soniox](https://soniox.com) speech-to-text.
 - **Regional endpoints** — US (default), EU, JP, IN via `--region`.
 - **Script-friendly** — transcripts or raw JSON on stdout, progress on
   stderr, documented exit codes (`0/1/2`).
+- **Agent-ready** — `doctor` diagnostics, `--json` modes on every command,
+  shell completions, and an `AGENTS.md` describing the contract for coding
+  agents (see [For coding agents](#for-coding-agents)).
+- **MCP server** — `soniox mcp serve` exposes auth status, models, and
+  transcription as MCP tools any coding agent can call (see
+  [MCP server](#mcp-server)).
 
 ## Quick start
 
@@ -40,6 +46,8 @@ cargo install --path .            # or: cargo build --release
 soniox auth login                 # hidden prompt; or --from-env / --from-stdin
 soniox models                     # verify the key against the region endpoint
 soniox transcribe recording.m4a --diarize -o recording.txt
+soniox doctor --online             # check auth source + region endpoint
+soniox mcp serve                    # MCP server for coding agents (stdio)
 ```
 
 Version 1 focuses on secure API-key storage, model/region checks, and

@@ -31,6 +31,10 @@
 - **区域端点** — 通过 `--region` 选择 US（默认）、EU、JP、IN。
 - **适合脚本使用** — 转录文本或原始 JSON 输出到 stdout，进度信息输出到
   stderr，并有文档记录的退出码（`0/1/2`）。
+- **为代理做好准备** — `doctor` 诊断、每个命令的 `--json` 模式、shell 补全，
+  以及为编码代理描述约定的 `AGENTS.md`（见[面向编码代理](#for-coding-agents)）。
+- **MCP 服务器** — `soniox mcp serve` 将认证状态、模型和转录作为 MCP 工具
+  暴露给任意编码代理调用（见 [MCP 服务器](#mcp-server)）。
 
 ## 快速开始
 
@@ -39,6 +43,8 @@ cargo install --path .            # 或：cargo build --release
 soniox auth login                 # 隐藏提示；或 --from-env / --from-stdin
 soniox models                     # 向区域端点验证密钥
 soniox transcribe recording.m4a --diarize -o recording.txt
+soniox doctor --online             # 检查认证来源与区域端点
+soniox mcp serve                    # 面向编码代理的 MCP 服务器（stdio）
 ```
 
 第 1 版专注于安全的 API 密钥存储、模型/区域检查，以及
@@ -285,9 +291,13 @@ SONIOX_API_KEY=… cargo test -- --ignored
 请使用一次性密钥/项目进行实时测试；它们会发出真实的、计费的请求。
 
 <a id="roadmap"></a>
+<a id="for-coding-agents"></a>
+
 ## 面向编码代理
 
 本 CLI 专为代理驱动而设计：数据输出到 stdout，进度输出到 stderr，退出码稳定（`0` 成功，`1` 认证/存储/API 失败，`2` 用法错误），且处处提供机器可读模式 —— `auth status --json`、`doctor [--online] [--json]`（认证来源、配置文件权限、可选的 `GET /v1/models` 探测）、`models --json`、`transcribe --json` 以及 `completions <shell>`。确切约定见本仓库的 `AGENTS.md`（包括隔离测试机制 `SONIOX_FORCE_CONFIG_BACKEND=1` + `SONIOX_CONFIG_DIR`）。
+
+<a id="mcp-server"></a>
 
 ### MCP 服务器
 
