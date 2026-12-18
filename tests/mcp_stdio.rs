@@ -50,12 +50,17 @@ fn mcp_stdio_handshake_and_auth_status() {
     let _ = std::fs::remove_dir_all(&dir);
 
     assert_eq!(responses.len(), 3, "notification must not get a reply: {responses:?}");
-    assert_eq!(responses[0]["id"], 1);
-    assert_eq!(responses[0]["result"]["serverInfo"]["name"], "soniox-cli");
-    let tools = responses[1]["result"]["tools"].as_array().unwrap();
+    // Replies may arrive out of order (per-request tasks): match by id.
+    let by_id: std::collections::HashMap<i64, serde_json::Value> = responses
+        .iter()
+        .map(|r| (r["id"].as_i64().expect("response id"), r.clone()))
+        .collect();
+    assert_eq!(by_id[&1]["result"]["serverInfo"]["name"], "soniox-cli");
+    assert!(by_id.contains_key(&2), "missing tools/list reply: {responses:?}");
+    assert!(by_id.contains_key(&3), "missing tools/call reply: {responses:?}");
+    let tools = by_id[&2]["result"]["tools"].as_array().unwrap();
     assert_eq!(tools.len(), 4);
-    assert_eq!(responses[2]["id"], 3);
-    let sc = &responses[2]["result"]["structuredContent"];
+    let sc = &by_id[&3]["result"]["structuredContent"];
     assert_eq!(sc["authenticated"], false);
     assert_eq!(sc["source"], serde_json::Value::Null);
 }

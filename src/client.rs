@@ -97,7 +97,6 @@ pub type ClientResult<T> = Result<T, ClientError>;
 #[allow(dead_code)]
 pub struct Transcript {
     pub id: String,
-    #[serde(default)]
     pub text: String,
     #[serde(default)]
     pub tokens: Vec<Value>,
@@ -223,7 +222,6 @@ pub fn summarize_models(raw: &Value, region: &str, filter: &ModelFilter) -> Valu
         matched.push(Value::Object(entry));
     }
 
-    let matched_total = matched.len();
     let truncated = match filter.limit {
         Some(n) if matched.len() > n => {
             matched.truncate(n);
@@ -312,6 +310,7 @@ impl SonioxClient {
     pub fn new(key: ApiKey, region: Region) -> ClientResult<Self> {
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(30))
+            .timeout(Duration::from_secs(300))
             .build()
             .map_err(|e| ClientError::Transport(redact(&e.to_string(), &key)))?;
         Ok(Self { http, base: region.base_url().to_string(), key })
@@ -323,6 +322,12 @@ impl SonioxClient {
 
     fn transport_err(&self, e: reqwest::Error) -> ClientError {
         ClientError::Transport(redact(&e.to_string(), &self.key))
+    }
+
+    /// JSON decode failure of a (successful) response body: this is an
+    /// invalid response, not a transport failure. Redacted like transport errors.
+    fn invalid_response_err(&self, context: &str, e: reqwest::Error) -> ClientError {
+        ClientError::InvalidResponse(redact(&format!("{context}: {e}"), &self.key))
     }
 
     async fn check(&self, resp: reqwest::Response) -> ClientResult<reqwest::Response> {
@@ -340,7 +345,7 @@ impl SonioxClient {
     pub async fn list_models(&self) -> ClientResult<Value> {
         let resp = self.http.get(self.url("/v1/models")).bearer_auth(self.key.as_str()).send().await.map_err(|e| self.transport_err(e))?;
         let resp = self.check(resp).await?;
-        resp.json::<Value>().await.map_err(|e| self.transport_err(e))
+        resp.json::<Value>().await.map_err(|e| self.invalid_response_err("could not decode models response as JSON", e))
     }
 
 
@@ -351,7 +356,7 @@ impl SonioxClient {
         let form = reqwest::multipart::Form::new().part("file", file_part);
         let resp = self.http.post(self.url("/v1/files")).bearer_auth(self.key.as_str()).multipart(form).send().await.map_err(|e| self.transport_err(e))?;
         let resp = self.check(resp).await?;
-        let v: Value = resp.json().await.map_err(|e| self.transport_err(e))?;
+        let v: Value = resp.json().await.map_err(|e| self.invalid_response_err("could not decode upload response as JSON", e))?;
         v.get("id").and_then(|x| x.as_str()).map(|s| s.to_string())
             .ok_or_else(|| ClientError::InvalidResponse("upload response missing `id`".to_string()))
     }
@@ -360,7 +365,7 @@ impl SonioxClient {
     pub async fn create_transcription(&self, body: &Value) -> ClientResult<(String, String)> {
         let resp = self.http.post(self.url("/v1/transcriptions")).bearer_auth(self.key.as_str()).json(body).send().await.map_err(|e| self.transport_err(e))?;
         let resp = self.check(resp).await?;
-        let v: Value = resp.json().await.map_err(|e| self.transport_err(e))?;
+        let v: Value = resp.json().await.map_err(|e| self.invalid_response_err("could not decode create-transcription response as JSON", e))?;
         let id = v.get("id").and_then(|x| x.as_str()).map(|s| s.to_string())
             .ok_or_else(|| ClientError::InvalidResponse("create response missing `id`".to_string()))?;
         let status = v.get("status").and_then(|x| x.as_str()).unwrap_or("queued").to_string();
@@ -371,14 +376,14 @@ impl SonioxClient {
     pub async fn get_transcription(&self, id: &str) -> ClientResult<Value> {
         let resp = self.http.get(self.url(&format!("/v1/transcriptions/{id}"))).bearer_auth(self.key.as_str()).send().await.map_err(|e| self.transport_err(e))?;
         let resp = self.check(resp).await?;
-        resp.json::<Value>().await.map_err(|e| self.transport_err(e))
+        resp.json::<Value>().await.map_err(|e| self.invalid_response_err("could not decode transcription response as JSON", e))
     }
 
     /// GET /v1/transcriptions/{id}/transcript → (parsed, raw). 409 if not completed.
     pub async fn get_transcript(&self, id: &str) -> ClientResult<(Transcript, Value)> {
         let resp = self.http.get(self.url(&format!("/v1/transcriptions/{id}/transcript"))).bearer_auth(self.key.as_str()).send().await.map_err(|e| self.transport_err(e))?;
         let resp = self.check(resp).await?;
-        let raw: Value = resp.json().await.map_err(|e| self.transport_err(e))?;
+        let raw: Value = resp.json().await.map_err(|e| self.invalid_response_err("could not decode transcript response as JSON", e))?;
         let parsed: Transcript = serde_json::from_value(raw.clone())
             .map_err(|e| ClientError::InvalidResponse(redact(&format!("could not parse transcript: {e}"), &self.key)))?;
         Ok((parsed, raw))
@@ -431,6 +436,12 @@ mod tests {
         assert_eq!(t.id, "tr_123");
         assert_eq!(t.text, "Hello world.");
         assert_eq!(t.tokens.len(), 2);
+    }
+
+    #[test]
+    fn transcript_without_text_is_rejected() {
+        let raw: Value = serde_json::json!({"id": "tr_123", "tokens": []});
+        assert!(serde_json::from_value::<Transcript>(raw).is_err());
     }
 
     #[test]

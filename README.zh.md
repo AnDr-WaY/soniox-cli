@@ -111,11 +111,12 @@ printf %s "$SONIOX_API_KEY" | soniox auth login --from-stdin
 [路线图](#roadmap)）；CLI 要求使用常规的、长期有效的 API 密钥。
 请在 Soniox Console 中创建和管理常规密钥。
 
-### `soniox auth status [--json]`
+### `soniox auth status [--json] [--no-prompt]`
 
 ```sh
 soniox auth status           # 便于阅读的摘要
 soniox auth status --json    # 供脚本使用的机器可读摘要
+soniox auth status --no-prompt  # 仅检测存在性 — 从不读取密钥，不触发钥匙串提示
 ```
 
 报告密钥是否可用、将从哪个来源加载密钥（环境变量、钥匙串
@@ -148,8 +149,11 @@ soniox auth logout
 1. **`SONIOX_API_KEY` 环境变量** — 按进程覆盖。如果已设置，它
    优先于磁盘上存储的任何内容。
 2. **macOS 钥匙串** — 服务名称 `soniox-cli`。
-3. **配置文件** — `~/.config/soniox/config.json`，位于模式为
-   `0700` 的目录中，文件模式为 `0600`。
+3. **配置文件** — 位于 `dirs::config_dir()` 下：在 macOS 上为
+   `~/Library/Application Support/soniox/config.json`，在 Linux 上为
+   `${XDG_CONFIG_HOME:-~/.config}/soniox/config.json`，位于模式为
+   `0700` 的目录中，文件模式为 `0600`。`soniox doctor` 会打印
+   它实际解析的 `config_path`。
 
 如果钥匙串不可用，CLI 会回退到配置文件（见
 [故障排除](#troubleshooting)）。
@@ -157,17 +161,26 @@ soniox auth logout
 ## 模型
 
 ```text
-soniox models [--region us|eu|jp|in]
+soniox models [--region us|eu|jp|in] [--json] [--full]
+  [--filter TEXT] [--mode async|real_time] [--lang CODE] [--limit N]
 ```
 
 ```sh
-soniox models
+soniox models                              # 紧凑的人类可读摘要（默认）
 soniox models --region eu
+soniox models --json                       # 摘要的 JSON 形式
+soniox models --full                       # 原始 /v1/models 响应（很大）
+soniox models --mode async --lang en --limit 5
 ```
 
-通过调用 `GET /v1/models` 列出所选区域中可用的模型。这也可以
-用作连通性和凭据检查：在开始转录任务之前，验证你的密钥是否
-可用于该区域的端点。如果未指定 `--region`，将使用 US 端点。
+默认输出是一个紧凑的人类可读摘要（约 13 行：第一行计数，其后每个模型一行）。
+`--json` 以 JSON 形式输出同一摘要。`--full` 则改为输出原始的
+`GET /v1/models` 响应 —— 它很大，因为它嵌入了每个模型的所有语言，
+因此除非你需要原始载荷，否则请优先使用摘要。用 `--filter TEXT`
+（id/名称包含）、`--mode async|real_time`、`--lang CODE` 和 `--limit N`
+来缩小摘要范围。命令通过调用 `GET /v1/models` 列出所选区域中可用的
+模型。这也可以用作连通性和凭据检查：在开始转录任务之前，验证你的密钥
+是否可用于该区域的端点。如果未指定 `--region`，将使用 US 端点。
 
 ## 转录文件和 URL
 
@@ -249,7 +262,11 @@ CLI 的设计使得泄露的二进制文件、配置文件、日志或进程列�
 都不会泄露你的 API 密钥。
 
 - **优先顺序：** `SONIOX_API_KEY` 环境变量 > macOS 钥匙串
-  （服务 `soniox-cli`）> `~/.config/soniox/config.json`。环境变量是
+  （服务 `soniox-cli`）> `dirs::config_dir()` 下的配置文件
+  （macOS：`~/Library/Application Support/soniox/config.json`；Linux：
+  `${XDG_CONFIG_HOME:-~/.config}/soniox/config.json`；见
+  [凭据存储](#credential-storage)）。`soniox doctor` 会打印实际的
+  `config_path`。环境变量是
   明确的按进程覆盖，CLI 本身绝不会将其写入磁盘。
 - **失败关闭的配置权限：** 配置文件以原子方式写入，
   模式为 `0600`，位于收紧为 `0700` 的目录中。读取时，如果
@@ -268,9 +285,21 @@ CLI 的设计使得泄露的二进制文件、配置文件、日志或进程列�
 - **退出登录仅在本地生效：** `soniox auth logout` 仅删除本地存储的副本。
   它不会取消设置你的 shell 中的 `SONIOX_API_KEY`，也不能在
   服务器端撤销密钥 —— 如有需要，请在 Soniox Console 中轮换或撤销该密钥。
-- **未签名二进制文件的钥匙串提示：** 由于 CLI 二进制文件
-  未签名，macOS 可能会提示你允许它在服务 `soniox-cli` 下访问钥匙串，
-  并且可能不会像对已签名应用那样记住该选择。
+- **钥匙串提示与签名：** 当 CLI 首次读取 macOS 钥匙串（服务
+  `soniox-cli`）时，macOS 会显示一个对话框，要求输入你的 macOS
+  *登录密码*（不是 Soniox API 密钥）来授权访问。**Allow** 仅信任
+  那一个进程；**Always Allow** 信任该二进制文件的确切构建（按 cdhash
+  匹配），因此每次重新构建后都会再次提示，除非二进制文件以稳定的
+  身份签名。规范规则：仅使用已安装的 `~/.cargo/bin/soniox` 访问真实
+  钥匙串；`target/` 构建只能在设置了 `SONIOX_FORCE_CONFIG_BACKEND=1`
+  或 `SONIOX_API_KEY` 时使用。签名方法：在钥匙串访问中创建自签名
+  Code Signing 证书，然后在每次 `cargo install` 后运行 `make sign`
+  （见 Makefile）—— 等价于
+  `codesign --force -s "soniox-cli" ~/.cargo/bin/soniox`。免提示的替代
+  方案是通过 `SONIOX_FORCE_CONFIG_BACKEND=1` 使用配置文件后端（这是受
+  支持的选择，而不仅仅是测试接缝）。当设置了 `SONIOX_API_KEY` 时，
+  操作命令（`models`、`transcribe`、MCP）不会读取钥匙串，且 MCP 服务器
+  默认禁止钥匙串提示；设置 `SONIOX_KEYCHAIN_PROMPT=allow` 可重新启用。
   仅批准由你自行运行 CLI 所发起的提示。
 
 ## 开发
@@ -281,7 +310,7 @@ cargo test
 
 测试套件是**隔离的（hermetic）**：它离线运行，使用虚假令牌、注入的
 凭据存储和临时配置目录 —— 它绝不接触你的
-真实钥匙串或 `~/.config`。单元测试涵盖认证优先级、
+真实钥匙串或真实配置目录。单元测试涵盖认证优先级、
 配置权限/符号链接检查、脱敏/掩码，以及 API
 请求/响应夹具解析。
 
@@ -330,6 +359,8 @@ SONIOX_API_KEY=… cargo test -- --ignored
 }
 ```
 
+如果你的 MCP 客户端找不到 `soniox`（GUI 客户端通常只有极简的 `PATH`），请改用已安装二进制文件的绝对路径，例如 `/Users/you/.cargo/bin/soniox`。
+
 Claude Code：`claude mcp add soniox -- soniox mcp serve`。OpenCode（`opencode.json`）：在 `mcp.servers` 中添加 `"soniox": { "type": "local", "command": ["soniox", "mcp", "serve"] }`。
 
 密钥始终保留在本地（env > 钥匙串 > 配置文件），从不暴露给代理，也不会打印在工具结果中。
@@ -354,8 +385,8 @@ Claude Code：`claude mcp add soniox -- soniox mcp serve`。OpenCode（`opencode
 | `401` 未认证 | 无法解析任何密钥（环境变量、钥匙串和配置文件均为空）、密钥无效/已过期/已被撤销，或密钥所属的区域/项目与被调用端点不一致。在发出请求之前，`snx_temp_…` 临时密钥也会被拒绝。 | 运行 `soniox auth status` 查看哪个来源生效；使用常规密钥运行 `soniox auth login`；确保 `--region` 与密钥所属项目一致。如果密钥可能已被撤销，请在 Soniox Console 中轮换该密钥。 |
 | `402` 余额不足 | 该项目的余额/配额不足以满足该请求。 | 在 Soniox Console 中为该项目充值计费，并检查你调用的是该项目所在的区域。 |
 | `429` `limit_exceeded` | 项目/区域的速率限制、并发限制或配额已超出。 | 等待并重试；减少并行任务。如果问题持续，请在 Console 中检查该项目的用量和限制。 |
-| 提到配置权限的拒绝 | `~/.config/soniox/` 或 `config.json` 的权限宽松于 `0700`/`0600`，或该路径是符号链接。CLI 采用失败关闭的方式，不读取可被广泛读取的凭据文件。 | `chmod 700 ~/.config/soniox && chmod 600 ~/.config/soniox/config.json`，并将任何符号链接替换为常规文件/目录，然后重试。 |
-| 钥匙串不可用 | 无法使用 macOS 钥匙串（访问提示被拒绝、钥匙串已锁定，或处于非 macOS/无头环境）。 | CLI 回退到 `~/.config/soniox/config.json`（`0700` 目录中的 `0600` 模式文件）。或者，为该进程导出 `SONIOX_API_KEY`，完全跳过已存储的凭据。 |
+| 提到配置权限的拒绝 | 由 `soniox doctor` 报告的配置目录或 `config.json`（`config_path`）的权限宽松于 `0700`/`0600`，或该路径是符号链接。CLI 采用失败关闭的方式，不读取可被广泛读取的凭据文件。 | 在 macOS 上：`chmod 700 ~/Library/Application Support/soniox && chmod 600 ~/Library/Application Support/soniox/config.json`。运行 `soniox doctor` 打印你平台上实际的 `config_path`（Linux：`${XDG_CONFIG_HOME:-~/.config}/soniox/config.json`），修复该路径，并将任何符号链接替换为常规文件/目录，然后重试。 |
+| 钥匙串不可用 | 无法使用 macOS 钥匙串（访问提示被拒绝、钥匙串已锁定，或处于非 macOS/无头环境）。 | CLI 回退到 `dirs::config_dir()` 下的配置文件（macOS：`~/Library/Application Support/soniox/config.json`；Linux：`${XDG_CONFIG_HOME:-~/.config}/soniox/config.json`；`0700` 目录中的 `0600` 模式文件；`soniox doctor` 会打印实际的 `config_path`）。或者，为该进程导出 `SONIOX_API_KEY`，完全跳过已存储的凭据。 |
 
 <a id="unofficial--disclaimer"></a>
 ## 非官方项目 / 免责声明

@@ -115,11 +115,12 @@ short-lived credentials meant for a single browser/app session (see
 [Roadmap](#roadmap)); the CLI requires a regular, long-lived API key. Create
 and manage regular keys in the Soniox Console.
 
-### `soniox auth status [--json]`
+### `soniox auth status [--json] [--no-prompt]`
 
 ```sh
 soniox auth status           # human-readable summary
 soniox auth status --json    # machine-readable summary for scripts
+soniox auth status --no-prompt  # presence only — never reads the secret, no Keychain prompt
 ```
 
 Reports whether a key is available, which source it will be loaded from
@@ -151,8 +152,11 @@ Keys are resolved in this order, first match wins:
 1. **`SONIOX_API_KEY` environment variable** — per-process override. If set, it
    takes precedence over anything stored on disk.
 2. **macOS Keychain** — service name `soniox-cli`.
-3. **Config file** — `~/.config/soniox/config.json`, in a directory with mode
-   `0700` and a file with mode `0600`.
+3. **Config file** — under `dirs::config_dir()`: on macOS
+   `~/Library/Application Support/soniox/config.json`, on Linux
+   `${XDG_CONFIG_HOME:-~/.config}/soniox/config.json`, in a directory with
+   mode `0700` and a file with mode `0600`. `soniox doctor` prints the
+   actual `config_path` it resolved.
 
 If the Keychain is unavailable, the CLI falls back to the config file (see
 [Troubleshooting](#troubleshooting)).
@@ -160,18 +164,28 @@ If the Keychain is unavailable, the CLI falls back to the config file (see
 ## Models
 
 ```text
-soniox models [--region us|eu|jp|in]
+soniox models [--region us|eu|jp|in] [--json] [--full]
+  [--filter TEXT] [--mode async|real_time] [--lang CODE] [--limit N]
 ```
 
 ```sh
-soniox models
+soniox models                              # compact human summary (default)
 soniox models --region eu
+soniox models --json                       # summary as JSON
+soniox models --full                       # raw /v1/models response (large)
+soniox models --mode async --lang en --limit 5
 ```
 
-Lists the models available in the selected region by calling
-`GET /v1/models`. This doubles as a connectivity and credential check: it
-validates that your key works against that region's endpoint before you start
-a transcription job. If `--region` is omitted, the US endpoint is used.
+The default output is a compact human-readable summary (about 13 lines: a
+count line plus one line per model). `--json` emits that same summary as
+JSON. `--full` emits the raw `GET /v1/models` response instead — it is
+large because it embeds every language for every model, so prefer the
+summary unless you need the raw payload. Narrow the summary with
+`--filter TEXT` (id/name contains), `--mode async|real_time`,
+`--lang CODE`, and `--limit N`. The command calls `GET /v1/models` and
+also doubles as a connectivity and credential check: it validates that
+your key works against that region's endpoint before you start a
+transcription job. If `--region` is omitted, the US endpoint is used.
 
 ## Transcribe files and URLs
 
@@ -256,7 +270,11 @@ The CLI is designed so that a leaked binary, config file, log, or process
 listing does not leak your API key.
 
 - **Precedence:** `SONIOX_API_KEY` env var > macOS Keychain
-  (service `soniox-cli`) > `~/.config/soniox/config.json`. The environment
+  (service `soniox-cli`) > config file under `dirs::config_dir()`
+  (macOS: `~/Library/Application Support/soniox/config.json`; Linux:
+  `${XDG_CONFIG_HOME:-~/.config}/soniox/config.json`; see
+  [Credential storage](#credential-storage)). `soniox doctor` prints the
+  actual `config_path`. The environment
   variable is an explicit per-process override and is never written to disk by
   the CLI itself.
 - **Fail-closed config permissions:** the config file is written atomically
@@ -276,10 +294,24 @@ listing does not leak your API key.
 - **Logout is local:** `soniox auth logout` removes the locally stored copy
   only. It does not unset `SONIOX_API_KEY` in your shell, and it cannot revoke
   the key server-side — rotate or revoke it in the Soniox Console if needed.
-- **Keychain prompts for unsigned binaries:** because the CLI binary is
-  unsigned, macOS may prompt you to allow it to access the Keychain under
-  service `soniox-cli`, and may not remember that choice the way it would for a
-  signed app. Only approve prompts you initiated by running the CLI yourself.
+- **Keychain prompts and signing:** when the CLI first reads the macOS
+  Keychain (service `soniox-cli`), macOS shows a dialog asking for your
+  macOS *login password* (not your Soniox API key) to authorize access.
+  **Allow** trusts that one process only; **Always Allow** trusts that exact
+  binary build (matched by cdhash), so prompts repeat after every rebuild
+  unless the binary is signed with a stable identity. Canonical rule: only
+  run the installed `~/.cargo/bin/soniox` against the real Keychain; use
+  `target/` builds only with `SONIOX_FORCE_CONFIG_BACKEND=1` or
+  `SONIOX_API_KEY` set. Signing recipe: create a self-signed Code Signing
+  certificate in Keychain Access, then run `make sign` (see the Makefile)
+  after each `cargo install` — equivalent to
+  `codesign --force -s "soniox-cli" ~/.cargo/bin/soniox`. A no-prompt
+  alternative is the config-file backend via `SONIOX_FORCE_CONFIG_BACKEND=1`
+  (a supported choice, not only a test seam). Operational commands
+  (`models`, `transcribe`, MCP) do not read the Keychain when
+  `SONIOX_API_KEY` is set, and the MCP server runs with Keychain prompting
+  denied by default; set `SONIOX_KEYCHAIN_PROMPT=allow` to re-enable it.
+  Only approve prompts you initiated by running the CLI yourself.
 
 ## Development
 
@@ -289,7 +321,7 @@ cargo test
 
 The test suite is **hermetic**: it runs offline with fake tokens, injected
 credential stores, and temporary config directories — it never touches your
-real Keychain or `~/.config`. Unit tests cover auth precedence,
+real Keychain or real config directory. Unit tests cover auth precedence,
 config-permission/symlink checks, redaction/masking, and API
 request/response fixture parsing.
 
@@ -341,6 +373,10 @@ Connect it from any MCP client — the repo ships a ready `.mcp.json`:
 }
 ```
 
+If your MCP client cannot find `soniox` (GUI clients often have a minimal
+`PATH`), use the absolute path to the installed binary instead, e.g.
+`/Users/you/.cargo/bin/soniox`.
+
 Claude Code: `claude mcp add soniox -- soniox mcp serve`.
 OpenCode (`opencode.json`): add under `mcp.servers`:
 
@@ -371,8 +407,8 @@ Not part of v1 — planned for later versions:
 | `401` unauthenticated | No key resolvable (env, Keychain, and config all empty), an invalid/expired/revoked key, or a key that belongs to a different region/project than the endpoint being called. A `snx_temp_…` temporary key is also rejected before the request. | Run `soniox auth status` to see which source wins; `soniox auth login` with a regular key; make sure `--region` matches the key's project. Rotate the key in the Soniox Console if it may have been revoked. |
 | `402` balance | The project has insufficient balance/quota for the request. | Top up billing for the project in the Soniox Console, and check you are calling the region that project lives in. |
 | `429` `limit_exceeded` | Rate limit, concurrency limit, or quota for the project/region has been exceeded. | Wait and retry; reduce parallel jobs. If it persists, check usage and limits for the project in the Console. |
-| Refusal mentioning config permissions | `~/.config/soniox/` or `config.json` has permissions looser than `0700`/`0600`, or the path is a symlink. The CLI fails closed rather than reading a broadly readable credential file. | `chmod 700 ~/.config/soniox && chmod 600 ~/.config/soniox/config.json`, and replace any symlink with a regular file/directory, then retry. |
-| Keychain unavailable | macOS Keychain could not be used (access prompt denied, keychain locked, or a non-macOS/headless environment). | The CLI falls back to `~/.config/soniox/config.json` (mode `0600` in a `0700` directory). Alternatively, export `SONIOX_API_KEY` for the process and skip stored credentials entirely. |
+| Refusal mentioning config permissions | The config directory or `config.json` reported by `soniox doctor` (`config_path`) has permissions looser than `0700`/`0600`, or the path is a symlink. The CLI fails closed rather than reading a broadly readable credential file. | On macOS: `chmod 700 ~/Library/Application Support/soniox && chmod 600 ~/Library/Application Support/soniox/config.json`. Run `soniox doctor` to print the actual `config_path` on your platform (Linux: `${XDG_CONFIG_HOME:-~/.config}/soniox/config.json`), fix that path, replace any symlink with a regular file/directory, then retry. |
+| Keychain unavailable | macOS Keychain could not be used (access prompt denied, keychain locked, or a non-macOS/headless environment). | The CLI falls back to the config file under `dirs::config_dir()` (macOS: `~/Library/Application Support/soniox/config.json`; Linux: `${XDG_CONFIG_HOME:-~/.config}/soniox/config.json`; mode `0600` in a `0700` directory; `soniox doctor` prints the actual `config_path`). Alternatively, export `SONIOX_API_KEY` for the process and skip stored credentials entirely. |
 
 ## Unofficial / disclaimer
 

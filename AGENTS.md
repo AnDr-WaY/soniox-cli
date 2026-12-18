@@ -1,50 +1,17 @@
 # AGENTS.md — soniox-cli
 
-Unofficial Rust CLI for the Soniox speech APIs (not affiliated with Soniox).
-This file is for coding agents driving or modifying this repo.
+Unofficial Soniox CLI. Only prompted-once lessons + internal contracts here; README/code show the rest.
 
-## Using the CLI (preferred for agents)
+## Why (don't undo)
 
-The binary is `soniox` (build: `cargo build --release`, or
-`cargo install --path .`).
+- **No output walls.** `models` default = summary, raw only `--full`: raw `/v1/models` = 13 models × 63 languages. Discovery via `--filter/--mode/--lang/--limit`; MCP `detail=summary|full`.
+- **Keychain prompts are the enemy.** Unsigned binary = new cdhash per rebuild = new "app" to Keychain ACL; Allow = once, Always Allow = per-cdhash. Hence: canonical `~/.cargo/bin/soniox` only vs real key (`target/*` builds: hermetic only); Operational resolve short-circuits env→keychain→config, zero probes when env wins; presence via peek/`--no-prompt` (attributes-only, masked only from env); MCP serve `SONIOX_KEYCHAIN_PROMPT=deny` default; durable fix = stable signing identity (`make sign`), `doctor` warns when adhoc.
+- **Config path:** macOS `~/Library/Application Support/soniox/config.json` (`dirs::config_dir`), NOT `~/.config/…` (Linux only). Trust `doctor` `config_path` over memory.
 
-- **Never ask the user to paste an API key into chat**, and never pass a key
-  as a CLI argument (shell history / `ps` leak). Auth is resolved locally:
-  env `SONIOX_API_KEY` > macOS Keychain (`soniox-cli`/`default`) > config
-  file `~/.config/soniox/config.json` (0600, fail-closed on loose perms).
-- Machine-readable paths: `soniox auth status --json`,
-  `soniox doctor [--json] [--online]`, `soniox models [--json]`,
-  `soniox transcribe ... --json` (raw transcript JSON), shell completions via
-  `soniox completions <bash|zsh|fish|powershell|elvish>`.
-- Exit codes: `0` ok, `1` auth/storage/API failure, `2` usage error.
-  Progress goes to stderr; data goes to stdout — safe to capture/pipe.
-- `soniox auth login --from-env` or `--from-stdin` stores a key an agent
-  already has in its environment. There is no server-side login/revoke.
-- Hermetic test seam (never touches the real Keychain/`~/.config`):
-  `SONIOX_FORCE_CONFIG_BACKEND=1 SONIOX_CONFIG_DIR=<tmpdir>`.
+## Contracts
 
-## MCP server
-
-`soniox mcp serve` runs an MCP server over stdio (newline-delimited
-JSON-RPC 2.0; stdout is protocol-only, logs to stderr). Tools:
-`soniox_auth_status`, `soniox_models`, `soniox_transcribe_file`,
-`soniox_transcribe_url`. `.mcp.json` in this repo wires it for compatible
-clients. Tool results carry `structuredContent`; failures are `isError`
-results with a redacted message, never the key.
-
-## Modifying this repo
-
-- `cargo test` must stay green. Tests are hermetic: fake tokens only
-  (`fake-token-1234` → masked `••••1234`), injected stores/env, temp dirs.
-  The one `#[ignore]`d live test needs a real `SONIOX_API_KEY` and is
-  skipped without it — never commit a real key; tests must assert the full
-  token appears in no output.
-- Keep `src/main.rs` (CLI surface/exit codes), `src/mcp.rs` (MCP tools),
-  `src/auth.rs` (key type/backends/precedence), `src/config.rs`,
-  `src/client.rs` (REST), `src/transcribe.rs` (async flow) responsibilities
-  separate; reuse `resolve_auth`/`transcribe::run` instead of duplicating
-  auth or polling logic.
-- README exists in English (`README.md`), Russian (`README.ru.md`), and
-  Chinese (`README.zh.md`) — update all three when behavior changes.
-  Keep the unofficial/no-liability disclaimer intact in every language.
-- License: Apache-2.0 only (`LICENSE`). Keep the README badges in sync.
+- Key: never chat / argv / full-print; masked `••••last4` only, everywhere incl. errors/tests. Real key never committed.
+- Tests hermetic: fake tokens, injected stores, temp config (`SONIOX_FORCE_CONFIG_BACKEND=1 SONIOX_CONFIG_DIR=<tmp>`); assert token absent from all output.
+- Exit `0|1|2`; stdout = data, stderr = progress; `--json` everywhere.
+- MCP: `structuredContent` out, `isError` redacted, `-32602` invalid args/unknown tool, progress heartbeats on long calls.
+- Modules: `main` CLI/exit · `mcp` protocol · `auth` `resolve_auth_with(Operational|Full)`/`peek_auth` · `config` · `client` REST+`summarize_models` · `transcribe` flow. Reuse auth/polling, no duplicates.

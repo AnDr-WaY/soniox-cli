@@ -51,7 +51,21 @@ pub enum TranscribeError {
 pub type TranscribeResult<T> = Result<T, TranscribeError>;
 
 pub fn is_url(s: &str) -> bool {
-    s.starts_with("http://") || s.starts_with("https://")
+    s.get(..8).map(|p| p.eq_ignore_ascii_case("https://")).unwrap_or(false)
+        || s.get(..7).map(|p| p.eq_ignore_ascii_case("http://")).unwrap_or(false)
+}
+
+/// Build the JobFailed message from a terminal (status=error) payload,
+/// surfacing error_type / error_message when the server provides them.
+pub fn job_failed_message(payload: &Value) -> String {
+    let error_type = payload.get("error_type").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
+    let error_message = payload.get("error_message").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
+    match (error_type, error_message) {
+        (Some(t), Some(m)) => format!("server reported status=error (error_type: {t}; error_message: {m})"),
+        (Some(t), None) => format!("server reported status=error (error_type: {t})"),
+        (None, Some(m)) => format!("server reported status=error (error_message: {m})"),
+        (None, None) => "server reported status=error (see transcription payload)".to_string(),
+    }
 }
 
 /// Build the POST /v1/transcriptions body. Exactly one of file_id/audio_url.
@@ -98,6 +112,7 @@ async fn cleanup(client: &SonioxClient, transcription_id: &str, file_id: Option<
     }
 }
 
+#[allow(unused_assignments)] // terminal_payload initial None is overwritten on the terminal break
 pub async fn run(client: &SonioxClient, opts: &TranscribeOptions) -> TranscribeResult<TranscribeOutcome> {
     let url_input = is_url(&opts.input);
     let file_id: Option<String> = if url_input {
@@ -111,12 +126,27 @@ pub async fn run(client: &SonioxClient, opts: &TranscribeOptions) -> TranscribeR
     };
 
     let body = build_create_body(opts, file_id.as_deref());
-    let (id, status) = client.create_transcription(&body).await?;
+    let (id, status) = match client.create_transcription(&body).await {
+        Ok(pair) => pair,
+        Err(e) => {
+            // Create failed after upload: delete the orphaned uploaded file
+            // best-effort (unless --keep), then return the original error.
+            if let Some(fid) = &file_id {
+                if opts.keep {
+                    eprintln!("[soniox] --keep: leaving uploaded file {fid} on the server (transcription was not created)");
+                } else if let Err(de) = client.delete_file(fid).await {
+                    eprintln!("[soniox] warning: could not delete uploaded file {fid} after create failure: {de}");
+                }
+            }
+            return Err(TranscribeError::Client(e));
+        }
+    };
     eprintln!("[soniox] transcription {id} created (status: {status})");
 
     let deadline = Instant::now() + Duration::from_secs(opts.timeout_secs);
     let mut interval = Duration::from_secs(2);
     let terminal_status: String;
+    let mut terminal_payload: Option<Value> = None;
     loop {
         let payload = client.get_transcription(&id).await?;
         let st = payload.get("status").and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -124,6 +154,7 @@ pub async fn run(client: &SonioxClient, opts: &TranscribeOptions) -> TranscribeR
         match st.as_str() {
             "completed" | "error" => {
                 terminal_status = st;
+                terminal_payload = Some(payload.clone());
                 break;
             }
             _ => {
@@ -146,7 +177,7 @@ pub async fn run(client: &SonioxClient, opts: &TranscribeOptions) -> TranscribeR
         cleanup(client, &id, file_id.as_deref(), opts.keep).await;
         return Err(TranscribeError::JobFailed {
             id: id.clone(),
-            message: "server reported status=error (see transcription payload)".to_string(),
+            message: job_failed_message(terminal_payload.as_ref().unwrap_or(&Value::Null)),
         });
     }
 
@@ -234,4 +265,41 @@ mod tests {
         assert!(!is_url("/tmp/x.mp3"));
         assert!(!is_url("audio.mp3"));
     }
+
+    #[test]
+    fn url_detection_case_insensitive_scheme() {
+        assert!(is_url("HTTPS://example.com/x.mp3"));
+        assert!(is_url("Http://example.com/x.mp3"));
+        assert!(is_url("hTtPs://example.com/x.mp3"));
+        assert!(!is_url("HTTPSx://example.com/x.mp3"));
+        assert!(!is_url("https:/example.com/x.mp3"));
+        // Non-ASCII prefix must not panic on slicing.
+        assert!(!is_url("\u{00fc}https://example.com/x.mp3"));
+    }
+
+    #[test]
+    fn job_failed_message_carries_error_type_and_message() {
+        let payload = json!({"id": "tr_1", "status": "error", "error_type": "audio_decode_error", "error_message": "could not decode audio"});
+        let msg = job_failed_message(&payload);
+        assert!(msg.contains("audio_decode_error"), "{msg}");
+        assert!(msg.contains("could not decode audio"), "{msg}");
+        let e = TranscribeError::JobFailed { id: "tr_1".to_string(), message: msg };
+        let rendered = e.to_string();
+        assert!(rendered.contains("audio_decode_error") && rendered.contains("could not decode audio"), "{rendered}");
+    }
+
+    #[test]
+    fn job_failed_message_fallbacks() {
+        assert_eq!(
+            job_failed_message(&json!({"status": "error"})),
+            "server reported status=error (see transcription payload)"
+        );
+        let only_type = job_failed_message(&json!({"error_type": "quota_exceeded"}));
+        assert!(only_type.contains("quota_exceeded"), "{only_type}");
+        let only_msg = job_failed_message(&json!({"error_message": "boom"}));
+        assert!(only_msg.contains("boom"), "{only_msg}");
+    }
+    // NOTE: create-failure cleanup (delete uploaded file when
+    // create_transcription fails) needs a mock HTTP server to exercise
+    // end-to-end and is left as an integration check; not unit-tested here.
 }

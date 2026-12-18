@@ -1948,6 +1948,7 @@ dependencies = [
  "keyring",
  "reqwest",
  "rpassword",
+ "security-framework",
  "serde",
  "serde_json",
  "thiserror",

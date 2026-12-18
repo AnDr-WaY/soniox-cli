@@ -1,7 +1,7 @@
 {
   "mcpServers": {
     "soniox": {
-      "command": "soniox",
+      "command": "/Users/andrway/.cargo/bin/soniox",
       "args": ["mcp", "serve"]
     }
   }

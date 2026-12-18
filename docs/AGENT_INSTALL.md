@@ -21,12 +21,26 @@ Install the unofficial Soniox CLI for me: clone the private repo with `gh repo c
    `cargo install --path .` — this puts one canonical binary at
    `~/.cargo/bin/soniox`. Always use that path afterwards (macOS Keychain
    trusts binaries by path/code identity; mixing `target/release/soniox`
-   and the installed copy causes repeated password prompts).
-3. **Verify (no key needed yet).** `soniox --version`, `soniox --help`,
-   `soniox doctor --json`. If `authenticated` is `false`, STOP before any
-   API call and tell the user to run `soniox auth login` themselves in a
-   terminal. Never ask for the key in chat, never accept a key as an
-   argument, never echo a key. Masked form (`••••last4`) only.
+   and the installed copy causes repeated password prompts). Then sign the
+   installed binary so Keychain trust survives reinstalls: create a
+   self-signed Code Signing certificate named `soniox-cli` in Keychain
+   Access (once), then run `make sign` after every `cargo install`
+   (fallback: `codesign --force -s "soniox-cli" ~/.cargo/bin/soniox`).
+3. **Verify basics (the Keychain may prompt).** `soniox --version`,
+   `soniox --help`. Note that `soniox auth status` and `soniox doctor
+   --json` enumerate the Keychain and may prompt once per process — that
+   is expected. Install ONE canonical binary (`cargo install`, step 2) so
+   prompts refer to a single path; if a prompt appears during
+   agent-driven verification, tell the user to click **Always Allow** for
+   `~/.cargo/bin/soniox` (Allow trusts one process only, and unsigned
+   rebuilds re-prompt; `make sign` keeps trust across reinstalls).
+   Prefer the env/config seam for headless verification so no prompt is
+   needed (`SONIOX_API_KEY=…` or `SONIOX_FORCE_CONFIG_BACKEND=1`); the
+   doctor report's `binary_signature` check shows whether the binary is
+   signed with a stable identity. If `authenticated` is `false`, STOP
+   before any API call and tell the user to run `soniox auth login`
+   themselves in a terminal. Never ask for the key in chat, never accept
+   a key as an argument, never echo a key. Masked form (`••••last4`) only.
 4. **Verify (with key).** After the user logs in: `soniox doctor --online`
    should end with an `ok` api_probe; `soniox models` should print the
    short summary (13 models, one line each); `soniox models --lang en

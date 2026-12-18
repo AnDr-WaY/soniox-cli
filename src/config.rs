@@ -1,4 +1,7 @@
-//! Config-file token storage: `${config_dir}/config.json`.
+//! Config-file token storage: `dirs::config_dir()/soniox/config.json`
+//! (macOS: `~/Library/Application Support/soniox/config.json`,
+//! Linux: `~/.config/soniox/config.json`), unless overridden via
+//! `SONIOX_CONFIG_DIR` / `XDG_CONFIG_HOME` (see [`default_config_dir`]).
 //!
 //! Format: `{"version":1,"api_key":"..."}`. The file is written atomically
 //! with mode 0600 inside a directory chmodded to 0700. On read, a symlink or a
@@ -55,6 +58,11 @@ impl ConfigFile {
 
     pub fn path(&self) -> PathBuf {
         self.dir.join("config.json")
+    }
+
+    /// Whether the config file exists (metadata only; contents are not read).
+    pub fn exists(&self) -> bool {
+        fs::symlink_metadata(self.path()).is_ok()
     }
 
     pub fn read_token(&self) -> ConfigRead {

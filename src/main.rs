@@ -9,13 +9,13 @@ mod config;
 mod mcp;
 mod transcribe;
 
-use std::io::{BufRead, IsTerminal};
-use std::path::PathBuf;
+use std::io::{BufRead, IsTerminal, Write};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{CommandFactory, Parser, Subcommand};
 
-use auth::{resolve_auth, ApiKey, StorageSeams};
+use auth::{resolve_auth_with, ApiKey, StorageSeams};
 use client::{ClientError, Region, SonioxClient};
 
 #[derive(Parser)]
@@ -32,7 +32,7 @@ enum Commands {
         #[command(subcommand)]
         command: AuthCommands,
     },
-    /// List models via GET /v1/models (also serves as a key probe).
+    /// List models via GET /v1/models (also serves as a key probe). Default output is now a human summary (--full for raw JSON).
     Models {
         /// API region.
         #[arg(long, value_enum, default_value_t = Region::Us)]
@@ -141,6 +141,10 @@ enum AuthCommands {
         /// Machine-readable status.
         #[arg(long = "json")]
         json: bool,
+        /// Presence only: never read a secret (no Keychain prompt). Masked
+        /// key shown only when it comes from the environment.
+        #[arg(long = "no-prompt")]
+        no_prompt: bool,
     },
     /// Delete the stored key locally (no server revoke exists).
     Logout,
@@ -160,11 +164,149 @@ fn env_get(k: &str) -> Option<String> {
     std::env::var(k).ok()
 }
 
-fn resolve() -> auth::ResolvedAuth {
+fn resolve(mode: auth::ResolveMode) -> auth::ResolvedAuth {
     let seams = StorageSeams::from_std_env();
     let (kc, cfg) = seams.backends();
     let kc_ref = kc.as_deref().map(|b| b as &dyn auth::TokenStore);
-    resolve_auth(&env_get, kc_ref, cfg.as_ref())
+    resolve_auth_with(&env_get, kc_ref, cfg.as_ref(), mode)
+}
+
+/// Write one line to locked stdout (EPIPE-safe; see stdout_write_exit).
+fn write_stdout_line(text: &str) -> std::io::Result<()> {
+    let stdout = std::io::stdout();
+    let mut lock = stdout.lock();
+    writeln!(lock, "{text}")
+}
+
+/// Write transcript content to locked stdout, adding a trailing newline
+/// only when the content does not already end with one.
+fn write_stdout_content(content: &str) -> std::io::Result<()> {
+    let stdout = std::io::stdout();
+    let mut lock = stdout.lock();
+    if content.ends_with('\n') {
+        write!(lock, "{content}")
+    } else {
+        writeln!(lock, "{content}")
+    }
+}
+
+/// Map a stdout write error to an exit code: BrokenPipe (e.g. piped into
+/// head) is a clean exit 0, any other error is exit 1.
+fn stdout_write_exit(e: &std::io::Error) -> i32 {
+    if e.kind() == std::io::ErrorKind::BrokenPipe {
+        0
+    } else {
+        eprintln!("error: could not write to stdout: {e}");
+        1
+    }
+}
+
+/// Doc: config file check via symlink_metadata so symlinks are seen as
+/// symlinks (not their target). Symlink -> fail; NotFound -> ok
+/// (no stored key); other stat errors -> warn (not ok).
+fn config_file_check(path: &Path) -> (&'static str, String) {
+    use std::os::unix::fs::PermissionsExt;
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => (
+            "fail",
+            format!("{} is a symlink; refusing to read it", path.display()),
+        ),
+        Ok(meta) => {
+            let mode = meta.permissions().mode() & 0o777;
+            if mode & 0o077 == 0 {
+                ("ok", format!("{} (mode {:03o})", path.display(), mode))
+            } else {
+                (
+                    "fail",
+                    format!("{} has mode {:03o}; run chmod 600 {}", path.display(), mode, path.display()),
+                )
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (
+            "ok",
+            format!("no stored key at {} (env/keychain may still provide one)", path.display()),
+        ),
+        Err(e) => (
+            "warn",
+            format!("could not stat {} ({:?}); config file status unknown", path.display(), e.kind()),
+        ),
+    }
+}
+
+/// Doctor check for the config directory: warn when it exists but is
+/// group/world accessible (mode & 0o077 != 0).
+fn config_dir_check(path: &Path) -> (&'static str, String) {
+    use std::os::unix::fs::PermissionsExt;
+    match std::fs::metadata(path) {
+        Ok(meta) => {
+            let mode = meta.permissions().mode() & 0o777;
+            if mode & 0o077 != 0 {
+                (
+                    "warn",
+                    format!("{} has mode {:03o}; run chmod 700 {}", path.display(), mode, path.display()),
+                )
+            } else {
+                ("ok", format!("{} (mode {:03o})", path.display(), mode))
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (
+            "ok",
+            format!("no config dir yet at {} (will be created on login)", path.display()),
+        ),
+        Err(e) => (
+            "warn",
+            format!("could not stat config dir {} ({:?})", path.display(), e.kind()),
+        ),
+    }
+}
+
+/// Extract the cdhash from codesign output: a "CDHash=<hex>" line
+/// (verbose output) or the designated-requirement line printed by
+/// "codesign -dv -r-":  # designated => cdhash H"<hex>"
+fn extract_cdhash(text: &str) -> Option<String> {
+    for l in text.lines() {
+        let t = l.trim();
+        if let Some(v) = t.strip_prefix("CDHash=").or_else(|| t.strip_prefix("cdhash=")) {
+            let v = v.trim();
+            if !v.is_empty() {
+                return Some(v.to_string());
+            }
+        }
+    }
+    for marker in ["cdhash H\"", "CDHash H\""] {
+        if let Some(pos) = text.find(marker) {
+            let rest = &text[pos + marker.len()..];
+            let hex: String = rest.chars().take_while(|c| c.is_ascii_hexdigit()).collect();
+            if !hex.is_empty() {
+                return Some(hex);
+            }
+        }
+    }
+    None
+}
+
+/// Classify codesign -dv -r- output (printed to stderr on macOS).
+/// Never returns "fail": adhoc signing is a warn (keychain entries may not
+/// persist across rebuilds), anything else signed is ok.
+#[allow(dead_code)]
+fn parse_codesign_output(text: &str) -> (&'static str, String) {
+    if text.trim().is_empty() {
+        return ("warn", "skipped: codesign produced no output".to_string());
+    }
+    let cdhash = extract_cdhash(text);
+    if text.contains("adhoc") {
+        let cd = cdhash.as_deref().unwrap_or("(cdhash not found)");
+        (
+            "warn",
+            format!(
+                "binary is adhoc-signed (CDHash={cd}); keychain access may not persist across rebuilds \u{2014} sign with a stable identity (see Makefile sign target) or use the config backend (SONIOX_FORCE_CONFIG_BACKEND=1)"
+            ),
+        )
+    } else if let Some(cd) = cdhash {
+        ("ok", format!("binary is signed (CDHash={cd})"))
+    } else {
+        ("ok", "binary is not adhoc-signed".to_string())
+    }
 }
 
 fn print_warnings(warnings: &[String]) {
@@ -250,8 +392,55 @@ async fn cmd_login(args: LoginArgs) -> i32 {
     }
 }
 
-fn cmd_status(json: bool) -> i32 {
-    let r = resolve();
+fn cmd_status_no_prompt(json: bool) -> i32 {
+    let seams = StorageSeams::from_std_env();
+    let (kc, cfg) = seams.backends();
+    let kc_ref = kc.as_deref().map(|b| b as &dyn auth::TokenStore);
+    let p = auth::peek_auth(&env_get, kc_ref, cfg.as_ref());
+    print_warnings(&p.warnings);
+    if json {
+        let stored: Vec<serde_json::Value> = p.stored.iter()
+            .map(|s| serde_json::json!({"backend": s.backend, "masked": s.masked}))
+            .collect();
+        println!("{}", serde_json::json!({
+            "authenticated": p.present,
+            "source": p.source.map(|s| s.as_str()),
+            "masked": p.masked,
+            "env_override": p.env_override,
+            "stored": stored,
+            "no_prompt": true,
+        }));
+    } else {
+        println!("authenticated: {}", if p.present { "yes" } else { "no" });
+        println!("source: {}", p.source.map(|s| s.as_str()).unwrap_or("none"));
+        match &p.masked {
+            Some(m) => println!("key: {m}"),
+            None if p.present => println!("key: (present, not read)"),
+            None => println!("key: (none)"),
+        }
+        if p.stored.is_empty() {
+            println!("stored: none");
+        } else {
+            let parts: Vec<String> = p.stored.iter().map(|s| format!("{} ({})", s.backend, s.masked)).collect();
+            println!("stored: {}", parts.join(", "));
+        }
+        if p.env_override {
+            println!("env_override: yes (SONIOX_API_KEY is set and takes precedence)");
+        }
+    }
+    if p.present {
+        0
+    } else {
+        eprintln!("not authenticated — run `soniox auth login` or set SONIOX_API_KEY");
+        1
+    }
+}
+
+fn cmd_status(json: bool, no_prompt: bool) -> i32 {
+    if no_prompt {
+        return cmd_status_no_prompt(json);
+    }
+    let r = resolve(auth::ResolveMode::Full);
     print_warnings(&r.warnings);
     let authenticated = r.key.is_some();
     let source_str = r.source.map(|s| s.as_str().to_string());
@@ -259,12 +448,15 @@ fn cmd_status(json: bool) -> i32 {
         let stored: Vec<serde_json::Value> = r.stored.iter()
             .map(|s| serde_json::json!({"backend": s.backend, "masked": s.masked}))
             .collect();
+        let seams = StorageSeams::from_std_env();
+        let cfg_path = config::ConfigFile::new(seams.config_dir).path();
         let obj = serde_json::json!({
             "authenticated": authenticated,
             "source": source_str,
             "masked": r.key.as_ref().map(|k| k.masked()),
             "env_override": r.env_override,
             "stored": stored,
+            "config_path": cfg_path.display().to_string(),
         });
         println!("{}", obj);
     } else {
@@ -311,7 +503,11 @@ fn cmd_logout() -> i32 {
 }
 
 async fn cmd_models(region: Region, json: bool, full: bool, filter: Option<String>, mode: Option<String>, lang: Option<String>, limit: Option<usize>) -> i32 {
-    let r = resolve();
+    if matches!(limit, Some(0)) {
+        eprintln!("error: --limit must be greater than 0");
+        return 2;
+    }
+    let r = resolve(auth::ResolveMode::Operational);
     print_warnings(&r.warnings);
     let Some(key) = r.key else { return auth_missing() };
     let client = match SonioxClient::new(key, region) {
@@ -324,33 +520,42 @@ async fn cmd_models(region: Region, json: bool, full: bool, filter: Option<Strin
             if full {
                 let rendered = if json { serde_json::to_string(&v) } else { serde_json::to_string_pretty(&v) };
                 return match rendered {
-                    Ok(s) => { println!("{s}"); 0 }
+                    Ok(s) => match write_stdout_line(&s) {
+                        Ok(()) => 0,
+                        Err(e) => stdout_write_exit(&e),
+                    },
                     Err(e) => { eprintln!("error: could not render response: {e}"); 1 }
                 };
             }
             let filter = client::ModelFilter { text: filter, mode, lang, limit };
             let summary = client::summarize_models(&v, region.code(), &filter);
             if json {
-                println!("{summary}");
-                return 0;
+                return match write_stdout_line(&summary.to_string()) {
+                    Ok(()) => 0,
+                    Err(e) => stdout_write_exit(&e),
+                };
             }
             let total = summary["total_models"].as_u64().unwrap_or(0);
             let count = summary["model_count"].as_u64().unwrap_or(0);
-            println!("{count} model(s) in region {} ({total} total)", region.code());
+            if let Err(e) = write_stdout_line(&format!("{count} model(s) in region {} ({total} total)", region.code())) {
+                return stdout_write_exit(&e);
+            }
             if let Some(models) = summary["models"].as_array() {
                 for m in models {
                     let id = m.get("id").and_then(|x| x.as_str()).unwrap_or("?");
                     let md = m.get("transcription_mode").and_then(|x| x.as_str()).unwrap_or("?");
                     let name = m.get("name").and_then(|x| x.as_str()).unwrap_or("");
                     let langs = m.get("language_count").and_then(|x| x.as_u64()).unwrap_or(0);
-                    println!("  {id:<24} {md:<10} {name} ({langs} languages)");
+                    if let Err(e) = write_stdout_line(&format!("  {id:<24} {md:<10} {name} ({langs} languages)")) {
+                        return stdout_write_exit(&e);
+                    }
                 }
             }
             eprintln!("[soniox] summary view — use --full for the raw response, --filter/--mode/--lang/--limit to narrow");
             0
         }
         Err(ClientError::Api(e)) if e.http_status == 401 => {
-            eprintln!("error: API key rejected; run `soniox auth login`");
+            eprintln!("error: API key rejected; run `soniox auth login` or check --region matches your key's project (keys are region-bound)");
             1
         }
         Err(e) => { print_error(&e.to_string(), None); 1 }
@@ -378,8 +583,9 @@ async fn cmd_transcribe(
     }
     let translation = match (translate_to, translate_two_way) {
         (Some(t), None) => {
-            if t.trim().is_empty() { eprintln!("error: --translate-to requires a language code"); return 2; }
-            Some(transcribe::Translation::OneWay { target: t })
+            let target = t.trim().to_string();
+            if target.is_empty() { eprintln!("error: --translate-to requires a language code"); return 2; }
+            Some(transcribe::Translation::OneWay { target })
         }
         (None, Some(pair)) => {
             let parts: Vec<&str> = pair.split(',').collect();
@@ -399,7 +605,7 @@ async fn cmd_transcribe(
         eprintln!("error: input file not found: {input}");
         return 2;
     }
-    let r = resolve();
+    let r = resolve(auth::ResolveMode::Operational);
     print_warnings(&r.warnings);
     let Some(key) = r.key else { return auth_missing() };
     let client = match SonioxClient::new(key, region) {
@@ -435,18 +641,21 @@ async fn cmd_transcribe(
                         Err(e) => { eprintln!("error: could not write {}: {e}", path.display()); 1 }
                     }
                 }
-                None => {
-                    if content.ends_with('\n') { print!("{content}"); } else { println!("{content}"); }
-                    0
-                }
+                None => match write_stdout_content(&content) {
+                    Ok(()) => 0,
+                    Err(e) => stdout_write_exit(&e),
+                },
             }
+        }
+        Err(transcribe::TranscribeError::Client(ClientError::Api(ref e))) if e.http_status == 401 => {
+            eprintln!("error: API key rejected; run `soniox auth login` or check --region matches your key's project (keys are region-bound)");
+            1
         }
         Err(e) => { print_error(&e.to_string(), None); 1 }
     }
 }
 
 async fn cmd_doctor(json: bool, online: bool, region: Region) -> i32 {
-    use std::os::unix::fs::PermissionsExt;
 
     let mut checks: Vec<serde_json::Value> = Vec::new();
     let mut add = |name: &str, status: &str, detail: String| {
@@ -456,22 +665,43 @@ async fn cmd_doctor(json: bool, online: bool, region: Region) -> i32 {
 
     let seams = StorageSeams::from_std_env();
     let cfg_path = config::ConfigFile::new(seams.config_dir.clone()).path();
-    match std::fs::metadata(&cfg_path) {
-        Ok(meta) => {
-            let mode = meta.permissions().mode() & 0o777;
-            if mode & 0o077 == 0 {
-                add("config_file", "ok", format!("{} (mode {:03o})", cfg_path.display(), mode));
-            } else {
-                add("config_file", "fail", format!("{} has mode {:03o}; run chmod 600 {}", cfg_path.display(), mode, cfg_path.display()));
+    {
+        let (status, detail) = config_file_check(&cfg_path);
+        add("config_file", status, detail);
+    }
+    {
+        let (status, detail) = config_dir_check(&seams.config_dir);
+        add("config_dir", status, detail);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // Never "fail" solely for this: adhoc signing only warns (keychain
+        // entries may not persist across rebuilds). Unavailable codesign
+        // also only warns as skipped.
+        match std::env::current_exe() {
+            Ok(exe) => {
+                match std::process::Command::new("/usr/bin/codesign").args(["-dv", "-r-"]).arg(&exe).output() {
+                    Ok(out) => {
+                        // codesign prints details (incl. "adhoc") to stderr
+                        // and the designated requirement (incl. the cdhash)
+                        // to stdout; parse both combined.
+                        let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+                        text.push('\n');
+                        text.push_str(&String::from_utf8_lossy(&out.stderr));
+                        let (status, detail) = parse_codesign_output(&text);
+                        add("binary_signature", status, detail);
+                    }
+                    Err(e) => add("binary_signature", "warn", format!("skipped: codesign unavailable ({e})")),
+                }
             }
+            Err(e) => add("binary_signature", "warn", format!("skipped: could not determine current exe ({e})")),
         }
-        Err(_) => add("config_file", "ok", format!("no stored key at {} (env/keychain may still provide one)", cfg_path.display())),
     }
     if seams.force_config {
         add("keychain", "warn", "OS keychain disabled via SONIOX_FORCE_CONFIG_BACKEND".to_string());
     }
 
-    let r = resolve();
+    let r = resolve(auth::ResolveMode::Full);
     for w in &r.warnings {
         add("auth_warning", "warn", w.clone());
     }
@@ -500,7 +730,7 @@ async fn cmd_doctor(json: bool, online: bool, region: Region) -> i32 {
                     Ok(c) => c,
                     Err(e) => {
                         add("api_probe", "fail", e.to_string());
-                        print_report(json, &checks, authenticated, &source, &masked, snap_env_override, &snap_stored, online, region);
+                        print_report(json, &checks, authenticated, &source, &masked, snap_env_override, &snap_stored, online, region, &cfg_path);
                         return 1;
                     }
                 };
@@ -516,12 +746,12 @@ async fn cmd_doctor(json: bool, online: bool, region: Region) -> i32 {
     }
 
     let any_fail = checks.iter().any(|c| c["status"] == "fail");
-    print_report(json, &checks, authenticated, &source, &masked, snap_env_override, &snap_stored, online, region);
+    print_report(json, &checks, authenticated, &source, &masked, snap_env_override, &snap_stored, online, region, &cfg_path);
     if authenticated && !any_fail { 0 } else { 1 }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn print_report(json: bool, checks: &[serde_json::Value], authenticated: bool, source: &Option<String>, masked: &Option<String>, env_override: bool, stored: &[(String, String)], online: bool, _region: Region) {
+fn print_report(json: bool, checks: &[serde_json::Value], authenticated: bool, source: &Option<String>, masked: &Option<String>, env_override: bool, stored: &[(String, String)], online: bool, _region: Region, config_path: &Path) {
     if json {
         let stored_json: Vec<serde_json::Value> = stored
             .iter()
@@ -535,6 +765,7 @@ fn print_report(json: bool, checks: &[serde_json::Value], authenticated: bool, s
             "env_override": env_override,
             "stored": stored_json,
             "online_probe": online,
+            "config_path": config_path.display().to_string(),
             "checks": checks,
         });
         println!("{obj}");
@@ -556,7 +787,7 @@ async fn real_main() -> i32 {
     match cli.command {
         Commands::Auth { command } => match command {
             AuthCommands::Login(args) => cmd_login(args).await,
-            AuthCommands::Status { json } => cmd_status(json),
+            AuthCommands::Status { json, no_prompt } => cmd_status(json, no_prompt),
             AuthCommands::Logout => cmd_logout(),
         },
         Commands::Models { region, json, full, filter, mode, lang, limit } => cmd_models(region, json, full, filter, mode, lang, limit).await,
@@ -574,4 +805,97 @@ async fn real_main() -> i32 {
 #[tokio::main]
 async fn main() -> ExitCode {
     ExitCode::from(real_main().await as u8)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn test_dir(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("soniox-main-test-{tag}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn config_file_symlink_fails() {
+        let dir = test_dir("symlink");
+        let target = dir.join("real.json");
+        std::fs::write(&target, "{}").unwrap();
+        let link = dir.join("config.json");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let (status, detail) = config_file_check(&link);
+        assert_eq!(status, "fail");
+        assert!(detail.contains("is a symlink; refusing to read it"), "{detail}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn config_file_missing_is_ok() {
+        let dir = test_dir("missing");
+        let (status, detail) = config_file_check(&dir.join("nope.json"));
+        assert_eq!(status, "ok");
+        assert!(detail.contains("no stored key"), "{detail}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn config_file_loose_mode_fails() {
+        let dir = test_dir("loose");
+        let f = dir.join("config.json");
+        std::fs::write(&f, "{}").unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let (status, _detail) = config_file_check(&f);
+        assert_eq!(status, "fail");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn config_dir_loose_mode_warns() {
+        let dir = test_dir("cfgdir");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (status, detail) = config_dir_check(&dir);
+        assert_eq!(status, "warn");
+        assert!(detail.contains("chmod 700"), "{detail}");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (status, _detail) = config_dir_check(&dir);
+        assert_eq!(status, "ok");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn codesign_adhoc_warns_with_cdhash_and_hint() {
+        let text = "Executable=/tmp/soniox\nSignature=adhoc\nCDHash=abc123def456\nTeamIdentifier=not set\n";
+        let (status, detail) = parse_codesign_output(text);
+        assert_eq!(status, "warn");
+        assert!(detail.contains("abc123def456"), "{detail}");
+        assert!(detail.contains("adhoc"), "{detail}");
+        assert!(detail.contains("stable identity"), "{detail}");
+        assert!(detail.contains("config backend"), "{detail}");
+    }
+
+    #[test]
+    fn codesign_designated_requirement_cdhash_extracted() {
+        // Real "codesign -dv -r-" shape: no CDHash= line, cdhash in the
+        // designated-requirement comment.
+        let text = "Executable=/tmp/soniox\nCodeDirectory v=20400 size=188720 flags=0x20002(adhoc,linker-signed) hashes=5894+0 location=embedded\nSignature=adhoc\nTeamIdentifier=not set\n# designated => cdhash H\"1588701769d4a1e3adaba01d787fa43a06860900\"\n";
+        let (status, detail) = parse_codesign_output(text);
+        assert_eq!(status, "warn");
+        assert!(detail.contains("1588701769d4a1e3adaba01d787fa43a06860900"), "{detail}");
+    }
+
+    #[test]
+    fn codesign_signed_is_ok_and_empty_warns_skipped() {
+        let (status, detail) = parse_codesign_output("Signature size=4712\nCDHash=feed99\n");
+        assert_eq!(status, "ok");
+        assert!(detail.contains("feed99"), "{detail}");
+        let (status, detail) = parse_codesign_output("  ");
+        assert_eq!(status, "warn");
+        assert!(detail.contains("skipped"), "{detail}");
+    }
 }
