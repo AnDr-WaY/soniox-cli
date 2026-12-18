@@ -1,10 +1,47 @@
+<div align="center">
+
 # soniox-cli
 
-[English](README.md) · [Русский](README.ru.md)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache_2.0-blue.svg)](LICENSE-APACHE)
+[![Rust](https://img.shields.io/badge/rust-1.99%2B-dea584?logo=rust&logoColor=white)](https://www.rust-lang.org/)
+[![Platform](https://img.shields.io/badge/platform-macOS-lightgrey.svg)](#)
+[![Version](https://img.shields.io/badge/version-1.0.0-lightgrey.svg)](#)
+
+[English](README.md) · [Русский](README.ru.md) · [中文](README.zh.md)
 
 A Rust command-line client for [Soniox](https://soniox.com) speech-to-text.
 
+</div>
+
+> **Unofficial project.** This tool is not affiliated with, endorsed by, or
+> sponsored by Soniox. It is provided "as is", without warranty of any kind,
+> and its author accepts no liability for any damage or loss arising from its
+> use. See [Unofficial / disclaimer](#unofficial--disclaimer) below.
+
 ![Soniox CLI demo](docs/assets/soniox-demo.gif)
+
+## Features
+
+- **Secure local auth** — `auth login|status|logout` with the OS Keychain
+  first (macOS), a fail-closed `0600` config file as fallback, and
+  `SONIOX_API_KEY` env override. Keys are masked everywhere and never taken
+  from command-line arguments.
+- **Async transcription** — local files (upload) or public URLs, with
+  language hints, speaker diarization, language identification, and
+  one-way/two-way translation.
+- **Regional endpoints** — US (default), EU, JP, IN via `--region`.
+- **Script-friendly** — transcripts or raw JSON on stdout, progress on
+  stderr, documented exit codes (`0/1/2`).
+
+## Quick start
+
+```sh
+cargo install --path .            # or: cargo build --release
+soniox auth login                 # hidden prompt; or --from-env / --from-stdin
+soniox models                     # verify the key against the region endpoint
+soniox transcribe recording.m4a --diarize -o recording.txt
+```
 
 Version 1 focuses on secure API-key storage, model/region checks, and
 asynchronous transcription of files and URLs. Real-time WebSocket streaming,
@@ -277,6 +314,28 @@ Not part of v1 — planned for later versions:
 | Refusal mentioning config permissions | `~/.config/soniox/` or `config.json` has permissions looser than `0700`/`0600`, or the path is a symlink. The CLI fails closed rather than reading a broadly readable credential file. | `chmod 700 ~/.config/soniox && chmod 600 ~/.config/soniox/config.json`, and replace any symlink with a regular file/directory, then retry. |
 | Keychain unavailable | macOS Keychain could not be used (access prompt denied, keychain locked, or a non-macOS/headless environment). | The CLI falls back to `~/.config/soniox/config.json` (mode `0600` in a `0700` directory). Alternatively, export `SONIOX_API_KEY` for the process and skip stored credentials entirely. |
 
+## Unofficial / disclaimer
+
+This is an **unofficial, personal project**. It is not affiliated with,
+endorsed by, or sponsored by Soniox or any of its subsidiaries, and Soniox
+has not reviewed or approved it. "Soniox" and related names and logos are
+trademarks of their respective owners; their use here is descriptive only
+and implies no association.
+
+The software is provided **"as is", without warranty of any kind**, express
+or implied, including but not limited to the warranties of merchantability,
+fitness for a particular purpose, and non-infringement. To the maximum
+extent permitted by applicable law, **the author accepts no liability** for
+any claim, damages, or other loss — direct, indirect, incidental, or
+consequential — arising from the use of, or inability to use, this software,
+including but not limited to API costs, quota/balance exhaustion, data loss,
+or incorrect transcripts. Use it at your own risk, keep your API key secret,
+and review your Soniox project's regional data-residency settings before
+sending audio.
+
 ## License
 
-MIT — see [LICENSE](LICENSE). Unofficial client; not affiliated with Soniox.
+Dual-licensed at your option under either:
+
+- MIT License — see [LICENSE](LICENSE), or
+- Apache License, Version 2.0 — see [LICENSE-APACHE](LICENSE-APACHE).
