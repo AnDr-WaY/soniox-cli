@@ -6,13 +6,14 @@
 mod auth;
 mod client;
 mod config;
+mod mcp;
 mod transcribe;
 
 use std::io::{BufRead, IsTerminal};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 
 use auth::{resolve_auth, ApiKey, StorageSeams};
 use client::{ClientError, Region, SonioxClient};
@@ -36,6 +37,32 @@ enum Commands {
         /// API region.
         #[arg(long, value_enum, default_value_t = Region::Us)]
         region: Region,
+        /// Compact single-line JSON (default: pretty-printed JSON).
+        #[arg(long = "json")]
+        json: bool,
+    },
+    /// Diagnose local setup for humans and agents (auth source, config
+    /// permissions, optional online key probe). Never prints the full key.
+    Doctor {
+        /// Machine-readable report.
+        #[arg(long = "json")]
+        json: bool,
+        /// Also probe the API with GET /v1/models (network call).
+        #[arg(long = "online")]
+        online: bool,
+        /// API region (only used with --online).
+        #[arg(long, value_enum, default_value_t = Region::Us)]
+        region: Region,
+    },
+    /// MCP server over stdio (tools: auth status, models, transcribe).
+    Mcp {
+        #[command(subcommand)]
+        command: McpCommands,
+    },
+    /// Print shell completions to stdout.
+    Completions {
+        /// Shell to generate completions for.
+        shell: clap_complete::Shell,
     },
     /// Transcribe a local audio file or a URL (async file flow).
     Transcribe {
@@ -75,6 +102,16 @@ enum Commands {
         #[arg(long = "timeout", value_name = "SECS", default_value_t = 600)]
         timeout: u64,
         /// API region.
+        #[arg(long, value_enum, default_value_t = Region::Us)]
+        region: Region,
+    },
+}
+
+#[derive(Subcommand)]
+enum McpCommands {
+    /// Serve MCP over stdio (newline-delimited JSON-RPC; logs to stderr).
+    Serve {
+        /// Default API region for tool calls without an explicit region.
         #[arg(long, value_enum, default_value_t = Region::Us)]
         region: Region,
     },
@@ -258,7 +295,7 @@ fn cmd_logout() -> i32 {
     }
 }
 
-async fn cmd_models(region: Region) -> i32 {
+async fn cmd_models(region: Region, json: bool) -> i32 {
     let r = resolve();
     print_warnings(&r.warnings);
     let Some(key) = r.key else { return auth_missing() };
@@ -269,7 +306,8 @@ async fn cmd_models(region: Region) -> i32 {
     // Re-resolve key string for redaction via a fresh masked check: client errors are pre-redacted.
     match client.list_models().await {
         Ok(v) => {
-            match serde_json::to_string_pretty(&v) {
+            let rendered = if json { serde_json::to_string(&v) } else { serde_json::to_string_pretty(&v) };
+            match rendered {
                 Ok(s) => { println!("{s}"); 0 }
                 Err(e) => { eprintln!("error: could not render response: {e}"); 1 }
             }
@@ -370,6 +408,112 @@ async fn cmd_transcribe(
     }
 }
 
+async fn cmd_doctor(json: bool, online: bool, region: Region) -> i32 {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut checks: Vec<serde_json::Value> = Vec::new();
+    let mut add = |name: &str, status: &str, detail: String| {
+        checks.push(serde_json::json!({"name": name, "status": status, "detail": detail}));
+    };
+    add("binary", "ok", format!("soniox {}", env!("CARGO_PKG_VERSION")));
+
+    let seams = StorageSeams::from_std_env();
+    let cfg_path = config::ConfigFile::new(seams.config_dir.clone()).path();
+    match std::fs::metadata(&cfg_path) {
+        Ok(meta) => {
+            let mode = meta.permissions().mode() & 0o777;
+            if mode & 0o077 == 0 {
+                add("config_file", "ok", format!("{} (mode {:03o})", cfg_path.display(), mode));
+            } else {
+                add("config_file", "fail", format!("{} has mode {:03o}; run chmod 600 {}", cfg_path.display(), mode, cfg_path.display()));
+            }
+        }
+        Err(_) => add("config_file", "ok", format!("no stored key at {} (env/keychain may still provide one)", cfg_path.display())),
+    }
+    if seams.force_config {
+        add("keychain", "warn", "OS keychain disabled via SONIOX_FORCE_CONFIG_BACKEND".to_string());
+    }
+
+    let r = resolve();
+    for w in &r.warnings {
+        add("auth_warning", "warn", w.clone());
+    }
+    let authenticated = r.key.is_some();
+    let masked = r.key.as_ref().map(|k| k.masked());
+    let source = r.source.map(|s| s.as_str().to_string());
+    if authenticated {
+        add("auth", "ok", format!("authenticated via {} ({})", source.as_deref().unwrap_or("?"), masked.as_deref().unwrap_or("?")));
+    } else {
+        add("auth", "fail", "not authenticated — run `soniox auth login` or set SONIOX_API_KEY".to_string());
+    }
+
+    // Snapshot report fields before the online probe moves r.key.
+    let snap_env_override = r.env_override;
+    let snap_stored: Vec<(String, String)> = r
+        .stored
+        .iter()
+        .map(|s| (s.backend.to_string(), s.masked.clone()))
+        .collect();
+
+    if online {
+        match r.key {
+            None => add("api_probe", "warn", "skipped: not authenticated".to_string()),
+            Some(key) => {
+                let client = match SonioxClient::new(key, region) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        add("api_probe", "fail", e.to_string());
+                        print_report(json, &checks, authenticated, &source, &masked, snap_env_override, &snap_stored, online, region);
+                        return 1;
+                    }
+                };
+                match client.list_models().await {
+                    Ok(_) => add("api_probe", "ok", format!("GET /v1/models succeeded (region {})", region.code())),
+                    Err(ClientError::Api(e)) if e.http_status == 401 => {
+                        add("api_probe", "fail", "API key rejected (401); run `soniox auth login`".to_string())
+                    }
+                    Err(e) => add("api_probe", "fail", e.to_string()),
+                }
+            }
+        }
+    }
+
+    let any_fail = checks.iter().any(|c| c["status"] == "fail");
+    print_report(json, &checks, authenticated, &source, &masked, snap_env_override, &snap_stored, online, region);
+    if authenticated && !any_fail { 0 } else { 1 }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn print_report(json: bool, checks: &[serde_json::Value], authenticated: bool, source: &Option<String>, masked: &Option<String>, env_override: bool, stored: &[(String, String)], online: bool, _region: Region) {
+    if json {
+        let stored_json: Vec<serde_json::Value> = stored
+            .iter()
+            .map(|(backend, m)| serde_json::json!({"backend": backend, "masked": m}))
+            .collect();
+        let obj = serde_json::json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "authenticated": authenticated,
+            "source": source.as_deref(),
+            "masked": masked,
+            "env_override": env_override,
+            "stored": stored_json,
+            "online_probe": online,
+            "checks": checks,
+        });
+        println!("{obj}");
+    } else {
+        for c in checks {
+            println!("{:5} {}: {}", c["status"].as_str().unwrap_or("?"), c["name"].as_str().unwrap_or("?"), c["detail"].as_str().unwrap_or("?"));
+        }
+    }
+}
+
+fn cmd_completions(shell: clap_complete::Shell) -> i32 {
+    let mut cli_cmd = Cli::command();
+    clap_complete::generate(shell, &mut cli_cmd, "soniox", &mut std::io::stdout());
+    0
+}
+
 async fn real_main() -> i32 {
     let cli = Cli::parse();
     match cli.command {
@@ -378,7 +522,12 @@ async fn real_main() -> i32 {
             AuthCommands::Status { json } => cmd_status(json),
             AuthCommands::Logout => cmd_logout(),
         },
-        Commands::Models { region } => cmd_models(region).await,
+        Commands::Models { region, json } => cmd_models(region, json).await,
+        Commands::Doctor { json, online, region } => cmd_doctor(json, online, region).await,
+        Commands::Mcp { command } => match command {
+            McpCommands::Serve { region } => mcp::serve(region).await,
+        },
+        Commands::Completions { shell } => cmd_completions(shell),
         Commands::Transcribe { input, output, model, lang, lang_strict, diarize, lang_id, translate_to, translate_two_way, json, keep, timeout, region } => {
             cmd_transcribe(input, output, model, lang, lang_strict, diarize, lang_id, translate_to, translate_two_way, json, keep, timeout, region).await
         }

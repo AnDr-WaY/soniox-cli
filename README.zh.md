@@ -285,6 +285,35 @@ SONIOX_API_KEY=… cargo test -- --ignored
 请使用一次性密钥/项目进行实时测试；它们会发出真实的、计费的请求。
 
 <a id="roadmap"></a>
+## 面向编码代理
+
+本 CLI 专为代理驱动而设计：数据输出到 stdout，进度输出到 stderr，退出码稳定（`0` 成功，`1` 认证/存储/API 失败，`2` 用法错误），且处处提供机器可读模式 —— `auth status --json`、`doctor [--online] [--json]`（认证来源、配置文件权限、可选的 `GET /v1/models` 探测）、`models --json`、`transcribe --json` 以及 `completions <shell>`。确切约定见本仓库的 `AGENTS.md`（包括隔离测试机制 `SONIOX_FORCE_CONFIG_BACKEND=1` + `SONIOX_CONFIG_DIR`）。
+
+### MCP 服务器
+
+`soniox mcp serve` 通过 stdio 运行 MCP 服务器（换行分隔的 JSON-RPC；stdout 仅承载协议）。工具如下：
+
+| 工具 | 功能 |
+| --- | --- |
+| `soniox_auth_status` | 本地认证检查 —— 来源与掩码密钥，无网络、从不返回完整密钥。 |
+| `soniox_models` | 获取某区域的 `GET /v1/models`（同时验证密钥）。 |
+| `soniox_transcribe_file` | 转录本地音频文件；返回转录文本（可选附带原始 token JSON）。 |
+| `soniox_transcribe_url` | 转录公开的 http(s) 音频 URL；结果结构相同。 |
+
+可从任意 MCP 客户端连接 —— 仓库内附有现成的 `.mcp.json`：
+
+```json
+{
+  "mcpServers": {
+    "soniox": { "command": "soniox", "args": ["mcp", "serve"] }
+  }
+}
+```
+
+Claude Code：`claude mcp add soniox -- soniox mcp serve`。OpenCode（`opencode.json`）：在 `mcp.servers` 中添加 `"soniox": { "type": "local", "command": ["soniox", "mcp", "serve"] }`。
+
+密钥始终保留在本地（env > 钥匙串 > 配置文件），从不暴露给代理，也不会打印在工具结果中。
+
 ## 路线图
 
 不属于第 1 版 —— 计划在后续版本中实现：

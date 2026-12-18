@@ -125,6 +125,7 @@ fn keyring_error_kind(e: &keyring::Error) -> &'static str {
     }
 }
 
+#[allow(dead_code)] // backend() is part of the store interface; reserved for diagnostics
 pub trait TokenStore: Send + Sync {
     fn backend(&self) -> &'static str;
     fn get(&self) -> StoreResult<Option<ApiKey>>;

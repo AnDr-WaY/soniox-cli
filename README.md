@@ -290,6 +290,49 @@ SONIOX_API_KEY=… cargo test -- --ignored
 
 Use a throwaway key/project for live tests; they make real, billable requests.
 
+## For coding agents
+
+The CLI is built to be driven by agents: data on stdout, progress on
+stderr, stable exit codes (`0` ok, `1` auth/storage/API failure, `2` usage
+error), and machine-readable modes everywhere — `auth status --json`,
+`doctor [--online] [--json]` (auth source, config permissions, optional
+`GET /v1/models` probe), `models --json`, `transcribe --json`, and
+`completions <shell>`. `AGENTS.md` in this repo documents the exact
+contract (including the hermetic `SONIOX_FORCE_CONFIG_BACKEND=1` +
+`SONIOX_CONFIG_DIR` test seam).
+
+### MCP server
+
+`soniox mcp serve` runs an MCP server over stdio (newline-delimited
+JSON-RPC; stdout is protocol-only). Tools:
+
+| Tool | What it does |
+| --- | --- |
+| `soniox_auth_status` | Local auth check — source + masked key, no network, never the full key. |
+| `soniox_models` | `GET /v1/models` for a region (also validates the key). |
+| `soniox_transcribe_file` | Transcribe a local audio file; returns transcript text (+ optional raw token JSON). |
+| `soniox_transcribe_url` | Transcribe a public http(s) audio URL; same result shape. |
+
+Connect it from any MCP client — the repo ships a ready `.mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "soniox": { "command": "soniox", "args": ["mcp", "serve"] }
+  }
+}
+```
+
+Claude Code: `claude mcp add soniox -- soniox mcp serve`.
+OpenCode (`opencode.json`): add under `mcp.servers`:
+
+```json
+"soniox": { "type": "local", "command": ["soniox", "mcp", "serve"] }
+```
+
+The key stays local (env > Keychain > config file) and is never exposed
+to the agent or printed in tool results.
+
 ## Roadmap
 
 Not part of v1 — planned for later versions:

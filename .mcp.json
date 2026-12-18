@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "soniox": {
+      "command": "soniox",
+      "args": ["mcp", "serve"]
+    }
+  }
+}
