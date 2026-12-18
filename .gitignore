@@ -1,0 +1,8 @@
+/target
+# Local config / secrets must never be committed
+config.json
+**/soniox/config.json
+.config/soniox/config.json
+.soniox/
+*.tmp.*
+.config.json.tmp.*

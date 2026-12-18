@@ -1,0 +1,22 @@
+[package]
+name = "soniox-cli"
+version = "0.1.0"
+edition = "2024"
+description = "Unofficial Soniox CLI: auth, models, file transcription"
+license = "MIT"
+
+[[bin]]
+name = "soniox"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "multipart", "stream"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+keyring = "4"
+dirs = "7"
+anyhow = "1"
+thiserror = "2"
+rpassword = "7"
