@@ -31,7 +31,8 @@ already stored locally on this machine (env SONIOX_API_KEY > OS keychain > \
 soniox_auth_status first and tell them to run `soniox auth login` if \
 unauthenticated. soniox_transcribe_file/soniox_transcribe_url return the \
 transcript text; server-side copies are deleted after completion unless \
-keep=true.";
+keep=true. soniox_tts_voices lists built-in TTS voices (filter by accent); \
+soniox_tts_speak generates speech audio to a local output_path file.";
 
 fn region_from_code(s: &str) -> Option<Region> {
     match s {
@@ -128,6 +129,47 @@ pub fn tool_definitions() -> Vec<Value> {
             "description": "Transcribe a public http(s) audio URL via the Soniox async API (create, poll, fetch transcript). Returns the transcript text. The transcription is deleted after completion unless keep=true.",
             "inputSchema": transcribe_schema("url", "Public http(s) URL of the audio file."),
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": true}
+        }),
+        json!({
+            "name": "soniox_tts_voices",
+            "title": "List TTS voices",
+            "description": "List built-in Soniox TTS voices for a model, optionally filtered by accent/gender/age. Default detail=summary returns id/accent/gender/age plus a short description per voice.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "model": {"type": "string", "default": "tts-rt-v1"},
+                    "accent": {"type": "string", "description": "e.g. japanese, ukrainian, american"},
+                    "gender": {"type": "string", "enum": ["male", "female", "neutral"]},
+                    "age": {"type": "string", "enum": ["young", "middle_aged", "old"]},
+                    "limit": {"type": "integer", "minimum": 1},
+                    "cursor": {"type": "string", "description": "Pagination cursor from a previous response's next_page_cursor."},
+                    "detail": {"type": "string", "enum": ["summary", "full"], "default": "summary"},
+                    "region": {"type": "string", "enum": ["us", "eu", "jp", "in"], "default": "us"}
+                },
+                "additionalProperties": false
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": true}
+        }),
+        json!({
+            "name": "soniox_tts_speak",
+            "title": "Generate speech audio",
+            "description": "Generate speech from text with a built-in TTS voice (POST /tts) and write the audio to output_path on this machine (overwrites). Returns file metadata JSON, not the audio itself.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "text": {"type": "string"},
+                    "voice": {"type": "string", "description": "Voice name/id from soniox_tts_voices, e.g. Adrian."},
+                    "output_path": {"type": "string", "description": "Local file path to write audio to. Parent directory must exist."},
+                    "language": {"type": "string", "default": "en"},
+                    "model": {"type": "string", "default": "tts-rt-v1"},
+                    "audio_format": {"type": "string", "default": "wav"},
+                    "speed": {"type": "number", "description": "Speaking rate 0.7-1.3."},
+                    "region": {"type": "string", "enum": ["us", "eu", "jp", "in"], "default": "us"}
+                },
+                "required": ["text", "voice", "output_path"],
+                "additionalProperties": false
+            },
+            "annotations": {"readOnlyHint": false, "destructiveHint": true, "openWorldHint": true}
         }),
     ]
 }
@@ -440,6 +482,111 @@ async fn call_tool(name: &str, args: &Value, default_region: Region) -> Value {
                 Err(e) => err_result(&e.to_string()),
             }
         }
+        "soniox_tts_voices" => {
+            let region = match args.get("region") {
+                None => default_region,
+                Some(v) => match v.as_str().and_then(region_from_code) {
+                    Some(r) => r,
+                    None => return err_result(&format!("invalid region {v}; expected us, eu, jp, or in")),
+                },
+            };
+            let limit = match args.get("limit") {
+                None => None,
+                Some(x) => match x.as_u64() {
+                    Some(n) if n >= 1 => Some(n as u32),
+                    _ => return err_result("limit must be an integer >= 1"),
+                },
+            };
+            let model = args.get("model").and_then(|v| v.as_str()).unwrap_or("tts-rt-v1");
+            let r = resolve_here(ResolveMode::Operational);
+            let Some(key) = r.key else {
+                return err_result("not authenticated — run `soniox auth login` or set SONIOX_API_KEY");
+            };
+            let client = match SonioxClient::new(key, region) {
+                Ok(c) => c,
+                Err(e) => return err_result(&e.to_string()),
+            };
+            let accent = args.get("accent").and_then(|v| v.as_str());
+            let gender = args.get("gender").and_then(|v| v.as_str());
+            let age = args.get("age").and_then(|v| v.as_str());
+            match client.list_shared_voices(model, accent, gender, age, limit, args.get("cursor").and_then(|v| v.as_str())).await {
+                Ok(v) => {
+                    let full = matches!(args.get("detail").and_then(|v| v.as_str()), Some("full"));
+                    ok_result(crate::client::summarize_voices(&v, full))
+                }
+                Err(ClientError::Api(e)) if e.http_status == 401 => {
+                    err_result("API key rejected; keys are region-bound — check region, or run `soniox auth login`")
+                }
+                Err(e) => err_result(&e.to_string()),
+            }
+        }
+        "soniox_tts_speak" => {
+            let text = match args.get("text").and_then(|v| v.as_str()) {
+                Some(s) if !s.trim().is_empty() => s.to_string(),
+                _ => return err_result("missing or empty required argument: text"),
+            };
+            if text.chars().count() > 5000 {
+                return err_result("text exceeds the 5000 character API limit");
+            }
+            let voice = match args.get("voice").and_then(|v| v.as_str()) {
+                Some(s) if !s.trim().is_empty() => s.to_string(),
+                _ => return err_result("missing or empty required argument: voice"),
+            };
+            let output_path = match args.get("output_path").and_then(|v| v.as_str()) {
+                Some(s) if !s.trim().is_empty() => s.to_string(),
+                _ => return err_result("missing or empty required argument: output_path"),
+            };
+            let out_path = std::path::Path::new(&output_path);
+            if let Some(parent) = out_path.parent() {
+                if !parent.as_os_str().is_empty() && !parent.is_dir() {
+                    return err_result(&format!("output directory does not exist: {}", parent.display()));
+                }
+            }
+            let speed = match args.get("speed") {
+                None => None,
+                Some(v) => match v.as_f64() {
+                    Some(s) if (0.7..=1.3).contains(&s) => Some(s),
+                    _ => return err_result("speed must be a number between 0.7 and 1.3"),
+                },
+            };
+            let region = match args.get("region") {
+                None => default_region,
+                Some(v) => match v.as_str().and_then(region_from_code) {
+                    Some(r) => r,
+                    None => return err_result(&format!("invalid region {v}; expected us, eu, jp, or in")),
+                },
+            };
+            let lang = args.get("language").and_then(|v| v.as_str()).unwrap_or("en");
+            let model = args.get("model").and_then(|v| v.as_str()).unwrap_or("tts-rt-v1");
+            let format = args.get("audio_format").and_then(|v| v.as_str()).unwrap_or("wav");
+            let r = resolve_here(ResolveMode::Operational);
+            let Some(key) = r.key else {
+                return err_result("not authenticated — run `soniox auth login` or set SONIOX_API_KEY");
+            };
+            let client = match SonioxClient::new(key, region) {
+                Ok(c) => c,
+                Err(e) => return err_result(&e.to_string()),
+            };
+            let body = crate::client::build_tts_body(&text, model, lang, &voice, format, speed, None);
+            match client.generate_speech(&body).await {
+                Ok(bytes) => match std::fs::write(out_path, &bytes) {
+                    Ok(()) => ok_result(json!({
+                        "path": output_path,
+                        "bytes": bytes.len(),
+                        "voice": voice,
+                        "language": lang,
+                        "model": model,
+                        "audio_format": format,
+                        "text_preview": text.chars().take(120).collect::<String>(),
+                    })),
+                    Err(e) => err_result(&format!("could not write {output_path}: {e}")),
+                },
+                Err(ClientError::Api(e)) if e.http_status == 401 => {
+                    err_result("API key rejected; keys are region-bound — check region, or run `soniox auth login`")
+                }
+                Err(e) => err_result(&e.to_string()),
+            }
+        }
         other => err_result(&format!("unknown tool: {other}")),
     }
 }
@@ -676,7 +823,7 @@ mod tests {
         let resp = handle(&req, Region::Us).await.unwrap();
         let tools = resp["result"]["tools"].as_array().unwrap();
         let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["soniox_auth_status", "soniox_models", "soniox_transcribe_file", "soniox_transcribe_url"]);
+        assert_eq!(names, ["soniox_auth_status", "soniox_models", "soniox_transcribe_file", "soniox_transcribe_url", "soniox_tts_voices", "soniox_tts_speak"]);
         for t in tools {
             assert!(t["inputSchema"].is_object(), "schema missing for {}", t["name"]);
         }

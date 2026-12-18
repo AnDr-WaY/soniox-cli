@@ -28,6 +28,7 @@
   命令行参数中接收。
 - **异步转录** — 本地文件（上传）或公开 URL，支持语言提示、
   说话人分离、语言识别和单向/双向翻译。
+- **文本转语音** — 按口音/性别/年龄列出声音并生成 wav/mp3 文件（`tts voices`、`tts speak`；也有 MCP 工具）。
 - **区域端点** — 通过 `--region` 选择 US（默认）、EU、JP、IN。
 - **适合脚本使用** — 转录文本或原始 JSON 输出到 stdout，进度信息输出到
   stderr，并有文档记录的退出码（`0/1/2`）。
@@ -242,6 +243,19 @@ soniox transcribe recording.m4a --json > recording.json
    服务器端文件上传和转录会在任务到达终态后被删除。超时时不会删除任何内容，
    任务/文件 ID 会打印到 stderr，以便你使用更大的 `--timeout` 重试
    或手动清理。
+
+## 文本转语音 (TTS)
+
+列出内置声音并生成语音（REST `POST /tts`），保存为文件：
+
+```sh
+soniox tts voices --accent japanese        # 摘要列表，每行一个声音
+soniox tts voices --json --limit 5         # 机器可读输出
+soniox tts speak "Hello from Soniox." --voice Adrian --lang en -o hello.wav
+echo "来自 stdin 的文本。" | soniox tts speak - --voice Taras -o taras.wav
+```
+
+选项：`--model tts-rt-v1`（默认）、`--format wav|mp3|…`、`--speed 0.7–1.3`、`--sample-rate`、`--region`。输出文件会被覆盖；stdout 输出 JSON 元数据（路径/字节/声音）。目录中有 200+ 个声音，带有口音/性别/年龄属性 —— 用 `--accent` 过滤（例如 `japanese`、`slavic`；没错，确实有一个声音就叫 **Taras**）。MCP 对应工具：`soniox_tts_voices`、`soniox_tts_speak`（写入 `output_path`）。
 
 ## 区域端点
 

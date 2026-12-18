@@ -29,6 +29,7 @@ A Rust command-line client for [Soniox](https://soniox.com) speech-to-text.
 - **Async transcription** — local files (upload) or public URLs, with
   language hints, speaker diarization, language identification, and
   one-way/two-way translation.
+- **Text-to-speech** — list voices by accent/gender/age and generate wav/mp3 files (`tts voices`, `tts speak`; also MCP tools).
 - **Regional endpoints** — US (default), EU, JP, IN via `--region`.
 - **Script-friendly** — transcripts or raw JSON on stdout, progress on
   stderr, documented exit codes (`0/1/2`).
@@ -249,6 +250,24 @@ soniox transcribe recording.m4a --json > recording.json
    terminal state. On timeout nothing is deleted and the job/file ids are
    printed to stderr so you can retry with a larger `--timeout` or clean up
    manually.
+
+## Text-to-speech
+
+List built-in voices and generate speech (REST `POST /tts`), saved to a file:
+
+```sh
+soniox tts voices --accent japanese        # summary list, one line per voice
+soniox tts voices --json --limit 5         # machine-readable
+soniox tts speak "Hello from Soniox." --voice Adrian --lang en -o hello.wav
+echo "Text from stdin." | soniox tts speak - --voice Taras -o taras.wav
+```
+
+Options: `--model tts-rt-v1` (default), `--format wav|mp3|…`, `--speed 0.7–1.3`,
+`--sample-rate`, `--region`. The output file is overwritten; stdout prints
+JSON metadata (path/bytes/voice). The catalogue has 200+ voices with
+accent/gender/age attributes — filter with `--accent` (e.g. `japanese`,
+`slavic`; yes, there is a voice literally named **Taras**). MCP equivalents:
+`soniox_tts_voices`, `soniox_tts_speak` (writes `output_path`).
 
 ## Regional endpoints
 

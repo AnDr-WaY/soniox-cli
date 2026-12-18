@@ -79,6 +79,11 @@ enum Commands {
         /// Shell to generate completions for.
         shell: clap_complete::Shell,
     },
+    /// Text-to-speech: list voices, generate speech audio (POST /tts).
+    Tts {
+        #[command(subcommand)]
+        command: TtsCommands,
+    },
     /// Transcribe a local audio file or a URL (async file flow).
     Transcribe {
         /// Local audio file path, or http(s) URL to transcribe.
@@ -127,6 +132,69 @@ enum McpCommands {
     /// Serve MCP over stdio (newline-delimited JSON-RPC; logs to stderr).
     Serve {
         /// Default API region for tool calls without an explicit region.
+        #[arg(long, value_enum, default_value_t = Region::Us)]
+        region: Region,
+    },
+}
+
+#[derive(Subcommand)]
+enum TtsCommands {
+    /// List built-in (shared) voices for a model, optionally by accent.
+    Voices {
+        /// TTS model id.
+        #[arg(long = "model", default_value = "tts-rt-v1")]
+        model: String,
+        /// Only voices with this accent (e.g. japanese, ukrainian, american).
+        #[arg(long = "accent")]
+        accent: Option<String>,
+        /// Only voices of this gender (male | female | neutral).
+        #[arg(long = "gender")]
+        gender: Option<String>,
+        /// Only voices in this age band (young | middle_aged | old).
+        #[arg(long = "age")]
+        age: Option<String>,
+        /// Maximum voices to return (API allows 1-200).
+        #[arg(long = "limit", value_name = "N")]
+        limit: Option<u32>,
+        /// Pagination cursor from a previous response's next_page_cursor.
+        #[arg(long = "cursor", value_name = "CURSOR")]
+        cursor: Option<String>,
+        /// Compact JSON summary instead of the human list.
+        #[arg(long = "json")]
+        json: bool,
+        /// Include full voice objects (descriptions + tags) instead of the summary.
+        #[arg(long = "full")]
+        full: bool,
+        /// API region.
+        #[arg(long, value_enum, default_value_t = Region::Us)]
+        region: Region,
+    },
+    /// Generate speech audio from text and write it to a file.
+    Speak {
+        /// Text to speak, or "-" to read stdin.
+        text: String,
+        /// Output audio file (required; overwritten).
+        #[arg(short = 'o', long = "output", value_name = "OUT")]
+        output: PathBuf,
+        /// Voice name/id from `tts voices` (e.g. Adrian).
+        #[arg(long = "voice", required = true)]
+        voice: String,
+        /// Language code of the text.
+        #[arg(long = "lang", default_value = "en")]
+        lang: String,
+        /// TTS model id.
+        #[arg(long = "model", default_value = "tts-rt-v1")]
+        model: String,
+        /// Audio format (wav | mp3 | pcm_s16le | …).
+        #[arg(long = "format", default_value = "wav")]
+        format: String,
+        /// Speaking rate 0.7-1.3 (default: model's normal speed).
+        #[arg(long = "speed", value_name = "RATE")]
+        speed: Option<f64>,
+        /// Output sample rate in Hz.
+        #[arg(long = "sample-rate", value_name = "HZ")]
+        sample_rate: Option<u32>,
+        /// API region.
         #[arg(long, value_enum, default_value_t = Region::Us)]
         region: Region,
     },
@@ -782,6 +850,103 @@ fn cmd_completions(shell: clap_complete::Shell) -> i32 {
     0
 }
 
+async fn cmd_tts_voices(model: String, accent: Option<String>, gender: Option<String>, age: Option<String>, limit: Option<u32>, cursor: Option<String>, json: bool, full: bool, region: Region) -> i32 {
+    let r = resolve(auth::ResolveMode::Operational);
+    print_warnings(&r.warnings);
+    let Some(key) = r.key else { return auth_missing() };
+    let client = match SonioxClient::new(key, region) {
+        Ok(c) => c,
+        Err(e) => { print_error(&e.to_string(), None); return 1; }
+    };
+    match client.list_shared_voices(&model, accent.as_deref(), gender.as_deref(), age.as_deref(), limit, cursor.as_deref()).await {
+        Ok(v) => {
+            let summary = client::summarize_voices(&v, full);
+            if json || full {
+                println!("{summary}");
+                return 0;
+            }
+            let count = summary["count"].as_u64().unwrap_or(0);
+            eprintln!("[soniox] {count} voice(s) for model {model} — use --json for machine-readable output");
+            if let Some(voices) = summary["voices"].as_array() {
+                for voice in voices {
+                    let id = voice.get("id").and_then(|x| x.as_str()).unwrap_or("?");
+                    let accent = voice.get("accent").and_then(|x| x.as_str()).unwrap_or("?");
+                    let gender = voice.get("gender").and_then(|x| x.as_str()).unwrap_or("?");
+                    let age = voice.get("age").and_then(|x| x.as_str()).unwrap_or("?");
+                    let desc = voice.get("description").and_then(|x| x.as_str()).unwrap_or("");
+                    println!("  {id:<28} {accent:<14} {gender:<8} {age:<12} {desc}");
+                }
+            }
+            0
+        }
+        Err(ClientError::Api(e)) if e.http_status == 401 => {
+            eprintln!("error: API key rejected; run `soniox auth login` or check --region matches your key's project (keys are region-bound)");
+            1
+        }
+        Err(e) => { print_error(&e.to_string(), None); 1 }
+    }
+}
+
+async fn cmd_tts_speak(text: String, output: PathBuf, voice: String, lang: String, model: String, format: String, speed: Option<f64>, sample_rate: Option<u32>, region: Region) -> i32 {
+    use std::io::Read;
+    let text = if text == "-" {
+        let mut buf = String::new();
+        if std::io::stdin().read_to_string(&mut buf).is_err() {
+            eprintln!("error: could not read text from stdin");
+            return 2;
+        }
+        buf.trim_end_matches(['\n', '\r']).to_string()
+    } else {
+        text
+    };
+    if text.trim().is_empty() {
+        eprintln!("error: text must not be empty");
+        return 2;
+    }
+    if text.chars().count() > 5000 {
+        eprintln!("error: text exceeds the 5000 character API limit");
+        return 2;
+    }
+    if let Some(s) = speed {
+        if !(0.7..=1.3).contains(&s) {
+            eprintln!("error: --speed must be between 0.7 and 1.3");
+            return 2;
+        }
+    }
+    let r = resolve(auth::ResolveMode::Operational);
+    print_warnings(&r.warnings);
+    let Some(key) = r.key else { return auth_missing() };
+    let client = match SonioxClient::new(key, region) {
+        Ok(c) => c,
+        Err(e) => { print_error(&e.to_string(), None); return 1; }
+    };
+    let body = client::build_tts_body(&text, &model, &lang, &voice, &format, speed, sample_rate);
+    match client.generate_speech(&body).await {
+        Ok(bytes) => {
+            match std::fs::write(&output, &bytes) {
+                Ok(()) => {
+                    eprintln!("[soniox] wrote {} bytes to {}", bytes.len(), output.display());
+                    println!("{}", serde_json::json!({
+                        "path": output.display().to_string(),
+                        "bytes": bytes.len(),
+                        "voice": voice,
+                        "language": lang,
+                        "model": model,
+                        "audio_format": format,
+                    }));
+                    0
+                }
+                Err(e) => { eprintln!("error: could not write {}: {e}", output.display()); 1 }
+            }
+        }
+        Err(ClientError::Api(e)) if e.http_status == 401 => {
+            eprintln!("error: API key rejected; run `soniox auth login` or check --region matches your key's project (keys are region-bound)");
+            1
+        }
+        Err(e) => { print_error(&e.to_string(), None); 1 }
+    }
+}
+
 async fn real_main() -> i32 {
     let cli = Cli::parse();
     match cli.command {
@@ -796,6 +961,12 @@ async fn real_main() -> i32 {
             McpCommands::Serve { region } => mcp::serve(region).await,
         },
         Commands::Completions { shell } => cmd_completions(shell),
+        Commands::Tts { command } => match command {
+            TtsCommands::Voices { model, accent, gender, age, limit, cursor, json, full, region } =>
+                cmd_tts_voices(model, accent, gender, age, limit, cursor, json, full, region).await,
+            TtsCommands::Speak { text, output, voice, lang, model, format, speed, sample_rate, region } =>
+                cmd_tts_speak(text, output, voice, lang, model, format, speed, sample_rate, region).await,
+        },
         Commands::Transcribe { input, output, model, lang, lang_strict, diarize, lang_id, translate_to, translate_two_way, json, keep, timeout, region } => {
             cmd_transcribe(input, output, model, lang, lang_strict, diarize, lang_id, translate_to, translate_two_way, json, keep, timeout, region).await
         }

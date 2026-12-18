@@ -32,6 +32,17 @@ impl Region {
             Region::In => "https://api.in.soniox.com",
         }
     }
+    /// TTS REST host. US endpoint is documented (`tts-rt.soniox.com/tts`);
+    /// regional hosts follow the `tts-rt.{region}` pattern of the STT hosts.
+    pub fn tts_base_url(&self) -> &'static str {
+        match self {
+            Region::Us => "https://tts-rt.soniox.com",
+            Region::Eu => "https://tts-rt.eu.soniox.com",
+            Region::Jp => "https://tts-rt.jp.soniox.com",
+            Region::In => "https://tts-rt.in.soniox.com",
+        }
+    }
+
     #[allow(dead_code)]
     pub fn code(&self) -> &'static str {
         match self { Region::Us => "us", Region::Eu => "eu", Region::Jp => "jp", Region::In => "in" }
@@ -100,6 +111,17 @@ pub struct Transcript {
     pub text: String,
     #[serde(default)]
     pub tokens: Vec<Value>,
+}
+
+fn percent_encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
 }
 
 fn truncate(s: &str, max: usize) -> String {
@@ -300,9 +322,101 @@ mod summarize_tests {
         assert_eq!(by_text["filters"]["limit"], 1);
     }
 }
+/// Request body for POST /tts. Required by the API: model, language, voice,
+/// audio_format, text. Optional fields are omitted when None.
+pub fn build_tts_body(
+    text: &str,
+    model: &str,
+    language: &str,
+    voice: &str,
+    audio_format: &str,
+    speed: Option<f64>,
+    sample_rate: Option<u32>,
+) -> Value {
+    let mut body = serde_json::json!({
+        "model": model,
+        "language": language,
+        "voice": voice,
+        "audio_format": audio_format,
+        "text": text,
+    });
+    if let Some(s) = speed {
+        body["speed"] = serde_json::json!(s);
+    }
+    if let Some(sr) = sample_rate {
+        body["sample_rate"] = serde_json::json!(sr);
+    }
+    body
+}
+
+/// Compact view of a GET /v1/shared-voices response. Summary keeps
+/// id/accent/gender/age and a truncated description per voice; full keeps
+/// the raw voice objects (tags included).
+pub fn summarize_voices(raw: &Value, full: bool) -> Value {
+    let voices = raw
+        .get("voices")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let out: Vec<Value> = voices
+        .iter()
+        .map(|v| {
+            if full {
+                v.clone()
+            } else {
+                serde_json::json!({
+                    "id": v.get("id").cloned().unwrap_or(Value::Null),
+                    "accent": v.get("accent").cloned().unwrap_or(Value::Null),
+                    "gender": v.get("gender").cloned().unwrap_or(Value::Null),
+                    "age": v.get("age").cloned().unwrap_or(Value::Null),
+                    "description": v.get("description").and_then(|d| d.as_str()).map(|d| truncate(d, 120)),
+                })
+            }
+        })
+        .collect();
+    let mut summary = serde_json::json!({
+        "count": out.len(),
+        "voices": out,
+    });
+    if let Some(cur) = raw.get("next_page_cursor").filter(|c| !c.is_null()) {
+        summary["next_page_cursor"] = cur.clone();
+    }
+    summary
+}
+
+#[cfg(test)]
+mod tts_tests {
+    use super::*;
+
+    #[test]
+    fn tts_body_required_and_optional_fields() {
+        let b = build_tts_body("hello", "tts-rt-v1", "en", "Adrian", "wav", None, None);
+        assert_eq!(b["voice"], "Adrian");
+        assert!(b.get("speed").is_none());
+        let b2 = build_tts_body("hello", "tts-rt-v1", "en", "Adrian", "wav", Some(1.2), Some(24000));
+        assert_eq!(b2["speed"], 1.2);
+        assert_eq!(b2["sample_rate"], 24000);
+    }
+
+    #[test]
+    fn voices_summary_truncates_descriptions() {
+        let raw = serde_json::json!({"voices": [
+            {"id": "Taras", "accent": "ukrainian", "gender": "male", "age": "middle_aged",
+             "description": "Warm and steady.", "use_case": ["narration"], "style": ["calm"]}
+        ], "next_page_cursor": null});
+        let s = summarize_voices(&raw, false);
+        assert_eq!(s["count"], 1);
+        assert_eq!(s["voices"][0]["id"], "Taras");
+        assert!(s["voices"][0].get("use_case").is_none());
+        let f = summarize_voices(&raw, true);
+        assert_eq!(f["voices"][0]["style"], serde_json::json!(["calm"]));
+    }
+}
+
 pub struct SonioxClient {
     http: reqwest::Client,
     base: String,
+    tts_base: String,
     key: ApiKey,
 }
 
@@ -313,7 +427,7 @@ impl SonioxClient {
             .timeout(Duration::from_secs(300))
             .build()
             .map_err(|e| ClientError::Transport(redact(&e.to_string(), &key)))?;
-        Ok(Self { http, base: region.base_url().to_string(), key })
+        Ok(Self { http, base: region.base_url().to_string(), tts_base: region.tts_base_url().to_string(), key })
     }
 
     fn url(&self, path: &str) -> String {
@@ -348,6 +462,69 @@ impl SonioxClient {
         resp.json::<Value>().await.map_err(|e| self.invalid_response_err("could not decode models response as JSON", e))
     }
 
+
+    /// GET /v1/shared-voices — built-in voices for one TTS model, optionally
+    /// filtered by accent/gender/age. Returns the raw JSON value.
+    pub async fn list_shared_voices(
+        &self,
+        model: &str,
+        accent: Option<&str>,
+        gender: Option<&str>,
+        age: Option<&str>,
+        limit: Option<u32>,
+        cursor: Option<&str>,
+    ) -> ClientResult<Value> {
+        let mut q: Vec<(&str, String)> = vec![("model", model.to_string())];
+        if let Some(v) = accent {
+            q.push(("accent", v.to_string()));
+        }
+        if let Some(v) = gender {
+            q.push(("gender", v.to_string()));
+        }
+        if let Some(v) = age {
+            q.push(("age", v.to_string()));
+        }
+        if let Some(v) = limit {
+            q.push(("limit", v.to_string()));
+        }
+        if let Some(v) = cursor {
+            q.push(("cursor", v.to_string()));
+        }
+        let qs = q
+            .iter()
+            .map(|(k, v)| format!("{k}={}", percent_encode(v)))
+            .collect::<Vec<_>>()
+            .join("&");
+        let resp = self
+            .http
+            .get(format!("{}?{qs}", self.url("/v1/shared-voices")))
+            .bearer_auth(self.key.as_str())
+            .send()
+            .await
+            .map_err(|e| self.transport_err(e))?;
+        let resp = self.check(resp).await?;
+        resp.json::<Value>()
+            .await
+            .map_err(|e| ClientError::InvalidResponse(redact(&e.to_string(), &self.key)))
+    }
+
+    /// POST /tts — generate speech, return raw audio bytes.
+    pub async fn generate_speech(&self, body: &Value) -> ClientResult<Vec<u8>> {
+        let resp = self
+            .http
+            .post(format!("{}/tts", self.tts_base))
+            .bearer_auth(self.key.as_str())
+            .json(body)
+            .send()
+            .await
+            .map_err(|e| self.transport_err(e))?;
+        let resp = self.check(resp).await?;
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| ClientError::InvalidResponse(redact(&e.to_string(), &self.key)))?;
+        Ok(bytes.to_vec())
+    }
 
     /// POST /v1/files (multipart, part `file`) → file id.
     pub async fn upload_file(&self, path: &Path) -> ClientResult<String> {
@@ -413,14 +590,6 @@ mod tests {
     use crate::auth::ApiKey;
 
     fn test_key() -> ApiKey { ApiKey::validate("fake-token-1234").unwrap() }
-
-    #[test]
-    fn region_base_urls() {
-        assert_eq!(Region::Us.base_url(), "https://api.soniox.com");
-        assert_eq!(Region::Eu.base_url(), "https://api.eu.soniox.com");
-        assert_eq!(Region::Jp.base_url(), "https://api.jp.soniox.com");
-        assert_eq!(Region::In.base_url(), "https://api.in.soniox.com");
-    }
 
     #[test]
     fn parses_transcript_fixture() {

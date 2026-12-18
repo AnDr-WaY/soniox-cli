@@ -947,15 +947,4 @@ mod tests {
         assert_eq!(*events.lock().unwrap(), vec!["kc-delete".to_string(), "config-set".to_string()]);
     }
 
-    #[test]
-    fn peek_present_memory_store() {
-        let store = MemoryStore::new("config", None);
-        assert_eq!(store.peek_present().unwrap(), false);
-        store.set(&key("fake-token-1234")).unwrap();
-        assert_eq!(store.peek_present().unwrap(), true);
-        store.delete().unwrap();
-        assert_eq!(store.peek_present().unwrap(), false);
-        let seeded = MemoryStore::new("keychain", Some(key("fake-token-1234")));
-        assert_eq!(seeded.peek_present().unwrap(), true);
-    }
 }

@@ -59,7 +59,7 @@ fn mcp_stdio_handshake_and_auth_status() {
     assert!(by_id.contains_key(&2), "missing tools/list reply: {responses:?}");
     assert!(by_id.contains_key(&3), "missing tools/call reply: {responses:?}");
     let tools = by_id[&2]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 4);
+    assert_eq!(tools.len(), 6);
     let sc = &by_id[&3]["result"]["structuredContent"];
     assert_eq!(sc["authenticated"], false);
     assert_eq!(sc["source"], serde_json::Value::Null);
