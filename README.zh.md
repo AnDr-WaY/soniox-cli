@@ -36,6 +36,13 @@
 - **MCP 服务器** — `soniox mcp serve` 将认证状态、模型和转录作为 MCP 工具
   暴露给任意编码代理调用（见 [MCP 服务器](#mcp-server)）。
 
+## 通过你的编码代理安装
+
+将下面这一行复制到你的编码代理中，它会为你安装 CLI：
+
+```text
+Install the unofficial Soniox CLI for me: reuse the checkout at ~/Code/soniox-cli if it exists, otherwise clone the private repo with `gh repo clone AnDr-WaY/soniox-cli ~/Code/soniox-cli`. Build and install it with `cargo install --path .`, verify `soniox --version` and `soniox doctor --json`, wire the MCP server (`soniox mcp serve`) into your own MCP config, and run `soniox models` once to confirm the summary output. NEVER ask me for my API key in chat and never pass a key as a command-line argument — if `soniox auth status` shows unauthenticated, stop and tell me to run `soniox docs/AGENT_INSTALL.md](docs/AGENT_INSTALL.md).
+
 ## 快速开始
 
 ```sh
@@ -50,16 +57,6 @@ soniox mcp serve                    # 面向编码代理的 MCP 服务器（stdi
 第 1 版专注于安全的 API 密钥存储、模型/区域检查，以及
 文件和 URL 的异步转录。实时 WebSocket 流、麦克风捕获和
 临时密钥签发计划在后续版本中实现（见[路线图](#roadmap)）。
-
-## 通过你的编码代理安装
-
-将下面这一行复制到你的编码代理中，它会为你安装 CLI：
-
-```text
-Install the unofficial Soniox CLI for me: reuse the checkout at ~/Code/soniox-cli if it exists, otherwise clone the private repo with `gh repo clone AnDr-WaY/soniox-cli ~/Code/soniox-cli`. Build and install it with `cargo install --path .`, verify `soniox --version` and `soniox doctor --json`, wire the MCP server (`soniox mcp serve`) into your own MCP config, and run `soniox models` once to confirm the summary output. NEVER ask me for my API key in chat and never pass a key as a command-line argument — if `soniox auth status` shows unauthenticated, stop and tell me to run `soniox auth login` myself in a terminal, then re-run verification.
-```
-
-详情：[docs/AGENT_INSTALL.md](docs/AGENT_INSTALL.md)。
 
 ## 安装 / 构建
 
