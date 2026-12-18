@@ -10,13 +10,14 @@ Copy everything in the block below into your coding agent (Claude Code,
 OpenCode, Codex, Cursor, …):
 
 ```text
-Install the unofficial Soniox CLI for me: clone the private repo with `gh repo clone AnDr-WaY/soniox-cli`. Build and install it with `cargo install --path .`, verify `soniox --version` and `soniox doctor --json`, wire the MCP server (`soniox mcp serve`) into your own MCP config, and run `soniox models` once to confirm the summary output. NEVER ask me for my API key in chat and never pass a key as a command-line argument — if `soniox auth status` shows unauthenticated, stop and tell me to run `soniox auth login` myself in a terminal, then re-run verification.
+Install the unofficial Soniox CLI for me: clone the repo with `gh repo clone AnDr-WaY/soniox-cli` (or `git clone https://github.com/AnDr-WaY/soniox-cli`). Build and install it with `cargo install --path .`, verify `soniox --version` and `soniox doctor --json`, wire the MCP server (`soniox mcp serve`) into your own MCP config, and run `soniox models` once to confirm the summary output. NEVER ask me for my API key in chat and never pass a key as a command-line argument — if `soniox auth status` shows unauthenticated, stop and tell me to run `soniox auth login` myself in a terminal, then re-run verification.
 ```
 
 ## What the agent should do (the prompt, expanded)
 
-1. **Clone.** `gh repo clone AnDr-WaY/soniox-cli` (needs `gh auth` for
-   account `AnDr-WaY`; if `gh` is not signed in, stop and tell the user).
+1. **Clone.** `gh repo clone AnDr-WaY/soniox-cli` or
+   `git clone https://github.com/AnDr-WaY/soniox-cli` (public repo; `gh` is
+   convenient but not required).
 2. **Build and install.** `cargo build --release` then
    `cargo install --path .` — this puts one canonical binary at
    `~/.cargo/bin/soniox`. Always use that path afterwards (macOS Keychain

@@ -32,7 +32,7 @@
 Скопируйте эту одну строку вашему кодирующему агенту — он установит CLI за вас:
 
 ```text
-Install the unofficial Soniox CLI for me: clone the private repo with `gh repo clone AnDr-WaY/soniox-cli`. Build and install it with `cargo install --path .`, verify `soniox --version` and `soniox doctor --json`, wire the MCP server (`soniox mcp serve`) into your own MCP config, and run `soniox models` once to confirm the summary output. NEVER ask me for my API key in chat and never pass a key as a command-line argument — if `soniox auth status` shows unauthenticated, stop and tell me to run `soniox auth login` myself in a terminal, then re-run verification.
+Install the unofficial Soniox CLI for me: clone the repo with `gh repo clone AnDr-WaY/soniox-cli` (or `git clone https://github.com/AnDr-WaY/soniox-cli`). Build and install it with `cargo install --path .`, verify `soniox --version` and `soniox doctor --json`, wire the MCP server (`soniox mcp serve`) into your own MCP config, and run `soniox models` once to confirm the summary output. NEVER ask me for my API key in chat and never pass a key as a command-line argument — if `soniox auth status` shows unauthenticated, stop and tell me to run `soniox auth login` myself in a terminal, then re-run verification.
 ```
 
 Подробности: [docs/AGENT_INSTALL.md](docs/AGENT_INSTALL.md).
@@ -316,3 +316,5 @@ Claude Code: `claude mcp add soniox -- soniox mcp serve`. OpenCode (`opencode.js
 ## Лицензия
 
 Лицензия Apache версии 2.0 — см. [LICENSE](LICENSE).
+
+История релизов: [CHANGELOG](CHANGELOG.md).
