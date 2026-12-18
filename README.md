@@ -1,126 +1,274 @@
 # soniox-cli
 
-Unofficial command-line client for the [Soniox](https://soniox.com) speech APIs:
-local API-key storage, model listing, and async file/URL transcription.
-Built in Rust (rustls — no native-tls).
+A Rust command-line client for [Soniox](https://soniox.com) speech-to-text.
 
-## Build
+Version 1 focuses on secure API-key storage, model/region checks, and
+asynchronous transcription of files and URLs. Real-time WebSocket streaming,
+microphone capture, and temporary-key minting are planned for later versions
+(see [Roadmap](#roadmap)).
 
-```bash
+## Install / build
+
+From a checkout of this repository:
+
+```sh
 cargo build --release   # binary at target/release/soniox
-cargo install --path .  # installs `soniox` into ~/.cargo/bin
+cargo install --path .  # installs the soniox binary from the local package
 ```
 
-Requires a stable Rust toolchain (developed on rustc 1.99.1).
+Requires a Rust toolchain. On macOS, credentials can be stored in the system
+Keychain (see [Authentication](#authentication)); elsewhere the CLI falls back
+to its config file.
 
 ## Authentication
 
-There is no Soniox login/OAuth endpoint: "login" here means storing your API
-key locally. There is also no server-side revoke — `auth logout` only deletes
-the local copy.
+There is **no `--api-key` flag**, on purpose. A key passed as a command-line
+argument is visible to other processes (`ps`), landing in shell history, and
+easily copied into logs and CI output. Use one of the secure login methods
+below instead.
 
-Key resolution precedence (highest first):
+### `soniox auth login`
 
-1. Environment variable `SONIOX_API_KEY` (non-empty; used as-is, never persisted by resolution).
-2. OS keychain — service `soniox-cli`, account `default` (via the `keyring` crate).
-3. Config file `${XDG_CONFIG_HOME:-~/.config}/soniox/config.json`
-   (`{"version":1,"api_key":"…"}`), written atomically with mode `0600` in a
-   `0700` directory. On read, a symlink or any group/other permission bit
-   (`chmod 600` otherwise) makes the CLI refuse the token and warn; a malformed
-   file is treated as absent (re-run `auth login`). File contents are never echoed.
-
-`auth login` tries the keychain first (and removes any config-file token on
-success); if the keychain is unavailable it falls back to the config file
-with a warning. Keys are validated before storage: non-empty, no internal
-whitespace, ≤ 1024 chars, and temporary `snx_temp_…` keys are rejected.
-The full key is never printed — only `••••` + last 4 characters — and there is
-no `--api-key` flag (it would leak into shell history / process lists).
-
-### Commands
-
-```bash
-soniox auth login                 # interactive hidden prompt (TTY on stdin; prompt on stderr)
-soniox auth login --from-env      # copy $SONIOX_API_KEY into storage
-soniox auth login --from-env VAR  # copy $VAR into storage
-soniox auth login --from-stdin    # read first line of stdin (trimmed)
-
-soniox auth status                # human-readable, masked (exit 1 if not authenticated)
-soniox auth status --json         # {"authenticated":…,"source":…,"masked":…,"env_override":…,"stored":[…]}
-
-soniox auth logout                # delete keychain AND config-file copies (idempotent)
+```text
+soniox auth login [--from-env[=VAR] | --from-stdin]
+soniox auth login            # interactive hidden prompt (default)
 ```
 
-Exit codes: `0` ok, `1` auth/storage/API failure, `2` usage error.
-If `SONIOX_API_KEY` is set, `auth logout` warns that the env var still applies.
+Three ways to provide a long-lived API key:
 
-### Test seam (hermetic runs)
+| Method | Command | Notes |
+| --- | --- | --- |
+| Interactive prompt | `soniox auth login` | Prompts with input hidden in the terminal. Nothing is echoed and nothing lands in shell history. |
+| Environment variable | `soniox auth login --from-env[=VAR]` | Reads the key from `VAR` (default: `SONIOX_API_KEY`). Good for scripts and CI. |
+| Standard input | `soniox auth login --from-stdin` | Reads the key from stdin. Good for piping from a secret manager or another process. |
 
-For CI/tests/smoke runs that must not touch the real keychain or real
-`~/.config`:
+Pipe a key in without it ever appearing in `argv`:
 
-```bash
-SONIOX_FORCE_CONFIG_BACKEND=1 SONIOX_CONFIG_DIR=/tmp/soniox-test/cfg soniox auth ...
+```sh
+printf %s "$SONIOX_API_KEY" | soniox auth login --from-stdin
 ```
 
-- `SONIOX_FORCE_CONFIG_BACKEND=1` skips the OS keychain entirely (resolution,
-  login, and logout use the config file only).
-- `SONIOX_CONFIG_DIR=<path>` overrides the config directory (takes precedence over `XDG_CONFIG_HOME`).
+After login, the CLI saves the key using the storage precedence described in
+[Credential storage](#credential-storage) and prints only a masked form,
+`••••` followed by the last 4 characters — never the full key.
 
-Unit tests use injected stores/env and never touch the real keychain or config dir.
+Temporary keys (prefixed `snx_temp_`) are **rejected** at login. They are
+short-lived credentials meant for a single browser/app session (see
+[Roadmap](#roadmap)); the CLI requires a regular, long-lived API key. Create
+and manage regular keys in the Soniox Console.
+
+### `soniox auth status [--json]`
+
+```sh
+soniox auth status           # human-readable summary
+soniox auth status --json    # machine-readable summary for scripts
+```
+
+Reports whether a key is available, which source it will be loaded from
+(environment variable, Keychain, or config file — see precedence below), and
+the masked form `••••` + last 4. It never prints the full key.
+
+### `soniox auth logout`
+
+```sh
+soniox auth logout
+```
+
+Removes the stored credential (Keychain entry and/or config file entry).
+Logout caveats:
+
+- If `SONIOX_API_KEY` is still set in your environment, it **continues to be
+  used** — logout only removes locally stored copies. Unset the variable (and
+  remove it from shell profiles/CI secrets) to fully sign out in that context.
+- Logout is local only. There is no server-side revocation through the CLI:
+  to invalidate a key everywhere, rotate or revoke it in the
+  [Soniox Console](https://console.soniox.com).
+
+Exit codes: `0` success, `1` authentication/storage/API failure, `2` usage error.
+
+### Credential storage
+
+Keys are resolved in this order, first match wins:
+
+1. **`SONIOX_API_KEY` environment variable** — per-process override. If set, it
+   takes precedence over anything stored on disk.
+2. **macOS Keychain** — service name `soniox-cli`.
+3. **Config file** — `~/.config/soniox/config.json`, in a directory with mode
+   `0700` and a file with mode `0600`.
+
+If the Keychain is unavailable, the CLI falls back to the config file (see
+[Troubleshooting](#troubleshooting)).
 
 ## Models
 
-```bash
-soniox models                     # GET /v1/models, pretty JSON (cheap key probe: 401 = bad key)
-soniox models --region eu         # us (default) | eu | jp | in
+```text
+soniox models [--region us|eu|jp|in]
 ```
 
-Regional REST endpoints: US `api.soniox.com`, EU `api.eu.soniox.com`,
-JP `api.jp.soniox.com`, IN `api.in.soniox.com`.
-Auth is `Authorization: Bearer <key>`.
-
-## Transcribe
-
-```bash
-soniox transcribe recording.mp3
-soniox transcribe recording.mp3 -o transcript.txt
-soniox transcribe https://example.com/audio.mp3 --lang en --lang de --lang-strict
-soniox transcribe recording.mp3 --diarize --lang-id
-soniox transcribe recording.mp3 --translate-to es
-soniox transcribe recording.mp3 --translate-two-way en,fr
-soniox transcribe recording.mp3 --model stt-async-v6 --timeout 900 --region eu
-soniox transcribe recording.mp3 --json          # raw transcript JSON instead of text
-soniox transcribe recording.mp3 --keep          # don't delete server-side file/transcription
+```sh
+soniox models
+soniox models --region eu
 ```
 
-Flow: local file → `POST /v1/files` (multipart) → `POST /v1/transcriptions`
-(current model `stt-async-v6`) → poll `GET /v1/transcriptions/{id}`
-(2s backoff growing to 10s, default timeout 600s) →
-`GET /v1/transcriptions/{id}/transcript`. URLs skip the upload step.
-Unless `--keep` is given, the transcription and then the uploaded file are
-deleted after a terminal state (deleting the file earlier would fail the job;
-on timeout nothing is deleted and the ids are printed to stderr).
-Progress goes to stderr only; the transcript (or `--json` payload) goes to
-stdout or the `-o` file.
+Lists the models available in the selected region by calling
+`GET /v1/models`. This doubles as a connectivity and credential check: it
+validates that your key works against that region's endpoint before you start
+a transcription job. If `--region` is omitted, the US endpoint is used.
 
-API errors surface as `Soniox API error HTTP <code> [<error_type>] <message>
-(request_id: …)`; error text is redacted against the exact token.
+## Transcribe files and URLs
+
+```text
+soniox transcribe <FILE|URL> [-o OUT] [--model stt-async-v6]
+  [--lang CODE …] [--lang-strict] [--diarize] [--lang-id]
+  [--translate-to CODE | --translate-two-way A,B]
+  [--json] [--keep] [--timeout SECS] [--region us|eu|jp|in]
+```
+
+```sh
+# Transcribe a local file, transcript to stdout
+soniox transcribe recording.m4a
+
+# Write the transcript to a file instead
+soniox transcribe recording.m4a -o recording.txt
+
+# Transcribe from a public URL, with diarization
+soniox transcribe https://example.com/interview.mp3 --diarize -o interview.txt
+
+# Pin the spoken language to English and translate the result to German
+soniox transcribe interview.wav --lang en --lang-strict --translate-to de
+
+# Machine-readable output for scripting
+soniox transcribe recording.m4a --json > recording.json
+```
+
+### Options
+
+| Option | Description |
+| --- | --- |
+| `<FILE\|URL>` | Local audio file, or a public URL Soniox can fetch. |
+| `-o OUT` | Write output to `OUT` instead of stdout. Overwrites `OUT` if it exists. |
+| `--model stt-async-v6` | Async transcription model. `stt-async-v6` is the v1 default. |
+| `--lang CODE …` | Hint language(s) for the recording. Repeat the flag for multiple codes. |
+| `--lang-strict` | Treat `--lang` as strict: only the given language(s) are used. |
+| `--diarize` | Enable speaker diarization (who spoke when). |
+| `--lang-id` | Enable language identification. |
+| `--translate-to CODE` | Translate the transcript into `CODE`, in addition to the original transcription. |
+| `--translate-two-way A,B` | Two-way translation between languages `A` and `B`. Mutually exclusive with `--translate-to`. |
+| `--json` | Emit machine-readable JSON instead of plain-text transcript output. |
+| `--keep` | Keep the server-side upload and transcription after completion. By default both are deleted (cleanup). |
+| `--timeout SECS` | Give up on the job after `SECS` seconds (default: 600). |
+| `--region us\|eu\|jp\|in` | Region whose endpoint processes the job. Default: `us`. Use the region of your Soniox project. |
+
+### How it works
+
+1. **Resolve credentials and region** (environment > Keychain > config file;
+   `--region` or the US default). Temporary keys are rejected before any
+   request is made.
+2. **Obtain the audio.** Local files are uploaded via the Files API; a URL is
+   submitted directly as the audio source.
+3. **Create the transcription job** with the selected model and options
+   (languages, strict mode, diarization, language identification, translation).
+4. **Poll** the job status until it completes or fails. Progress updates go to
+   **stderr**, so stdout stays clean for piping the transcript or JSON.
+5. **Fetch the transcript** and write it to `-o OUT` if given, otherwise to
+   stdout (plain text, or JSON with `--json`).
+6. **Clean up.** Unless `--keep` is passed, the server-side file upload and
+   transcription created for this run are deleted once the job reaches a
+   terminal state. On timeout nothing is deleted and the job/file ids are
+   printed to stderr so you can retry with a larger `--timeout` or clean up
+   manually.
+
+## Regional endpoints
+
+Soniox projects live in a region; data residency (where audio is stored and
+processed) and billing follow the project's region. Pick the region that
+matches your project — keys from one region do not work against another
+region's endpoint.
+
+| `--region` | API endpoint |
+| --- | --- |
+| `us` (default) | `api.soniox.com` |
+| `eu` | `api.eu.soniox.com` |
+| `jp` | `api.jp.soniox.com` |
+| `in` | `api.in.soniox.com` |
+
+## Security model
+
+The CLI is designed so that a leaked binary, config file, log, or process
+listing does not leak your API key.
+
+- **Precedence:** `SONIOX_API_KEY` env var > macOS Keychain
+  (service `soniox-cli`) > `~/.config/soniox/config.json`. The environment
+  variable is an explicit per-process override and is never written to disk by
+  the CLI itself.
+- **Fail-closed config permissions:** the config file is written atomically
+  with mode `0600` inside a directory tightened to `0700`. On read, if the
+  file has any group/other permission bits, the CLI **refuses to use it**
+  rather than proceeding with a broadly readable credential. Tighten the
+  permissions (see [Troubleshooting](#troubleshooting)) and retry.
+- **Symlink refusal:** if the config directory or file is a symlink, the CLI
+  refuses to follow it.
+- **No key on the command line:** there is deliberately no `--api-key` flag.
+  Use the interactive hidden prompt, `--from-env`, or `--from-stdin` (see
+  [Authentication](#authentication)).
+- **Masked display:** login, status, and errors only ever show `••••` plus the
+  last 4 characters. Error output from the API is redacted before printing.
+- **Temporary keys rejected:** `snx_temp_…` keys cannot be stored via
+  `auth login`; they are short-lived session credentials, not CLI credentials.
+- **Logout is local:** `soniox auth logout` removes the locally stored copy
+  only. It does not unset `SONIOX_API_KEY` in your shell, and it cannot revoke
+  the key server-side — rotate or revoke it in the Soniox Console if needed.
+- **Keychain prompts for unsigned binaries:** because the CLI binary is
+  unsigned, macOS may prompt you to allow it to access the Keychain under
+  service `soniox-cli`, and may not remember that choice the way it would for a
+  signed app. Only approve prompts you initiated by running the CLI yourself.
 
 ## Development
 
-```bash
-cargo test                        # unit tests (masking, validation, precedence,
-                                  # config perms/atomicity, JSON fixtures)
-cargo test -- --ignored           # live probe; needs SONIOX_API_KEY in env
-                                  # (ignored without it — no network call is made)
+```sh
+cargo test
 ```
 
-Layout: `src/main.rs` (clap CLI + exit codes), `src/auth.rs` (key type,
-backends, precedence), `src/config.rs` (config file), `src/client.rs`
-(REST client + regions + error parsing), `src/transcribe.rs` (async flow).
+The test suite is **hermetic**: it runs offline with fake tokens, injected
+credential stores, and temporary config directories — it never touches your
+real Keychain or `~/.config`. Unit tests cover auth precedence,
+config-permission/symlink checks, redaction/masking, and API
+request/response fixture parsing.
 
-## Roadmap (not in v1)
+For manual smoke runs that must not touch the real Keychain or config, use
+the test seam: `SONIOX_FORCE_CONFIG_BACKEND=1` skips the OS keychain
+(config-file backend only), and `SONIOX_CONFIG_DIR=<path>` overrides the
+config directory (taking precedence over `XDG_CONFIG_HOME`).
 
-- Realtime WebSocket streaming transcription (minting/using a WebSocket ticket, then streaming audio/glasses).
-- Microphone capture via `cpal` for live dictation.
-- Temporary-key (`snx_temp_…`) minting flow — v1 deliberately refuses to store temporary keys.
+Live tests against the real Soniox API are marked `#[ignore]` and are gated on
+the `SONIOX_API_KEY` environment variable — they are skipped unless you opt in
+explicitly:
+
+```sh
+SONIOX_API_KEY=… cargo test -- --ignored
+```
+
+Use a throwaway key/project for live tests; they make real, billable requests.
+
+## Roadmap
+
+Not part of v1 — planned for later versions:
+
+- **Real-time WebSocket streaming** — connect to
+  `wss://stt-rt.soniox.com/transcribe-websocket` with model `stt-rt-v6`,
+  sending the session configuration as the first message and handling final
+  tokens distinctly from interim results.
+- **Microphone capture** — stream from the mic into the real-time endpoint.
+- **Temporary keys** — mint short-lived keys via
+  `POST /v1/auth/temporary-api-key` for browser/app clients, instead of
+  embedding a long-lived key.
+
+## Troubleshooting
+
+| Symptom | Likely cause | Fix |
+| --- | --- | --- |
+| `401` unauthenticated | No key resolvable (env, Keychain, and config all empty), an invalid/expired/revoked key, or a key that belongs to a different region/project than the endpoint being called. A `snx_temp_…` temporary key is also rejected before the request. | Run `soniox auth status` to see which source wins; `soniox auth login` with a regular key; make sure `--region` matches the key's project. Rotate the key in the Soniox Console if it may have been revoked. |
+| `402` balance | The project has insufficient balance/quota for the request. | Top up billing for the project in the Soniox Console, and check you are calling the region that project lives in. |
+| `429` `limit_exceeded` | Rate limit, concurrency limit, or quota for the project/region has been exceeded. | Wait and retry; reduce parallel jobs. If it persists, check usage and limits for the project in the Console. |
+| Refusal mentioning config permissions | `~/.config/soniox/` or `config.json` has permissions looser than `0700`/`0600`, or the path is a symlink. The CLI fails closed rather than reading a broadly readable credential file. | `chmod 700 ~/.config/soniox && chmod 600 ~/.config/soniox/config.json`, and replace any symlink with a regular file/directory, then retry. |
+| Keychain unavailable | macOS Keychain could not be used (access prompt denied, keychain locked, or a non-macOS/headless environment). | The CLI falls back to `~/.config/soniox/config.json` (mode `0600` in a `0700` directory). Alternatively, export `SONIOX_API_KEY` for the process and skip stored credentials entirely. |
