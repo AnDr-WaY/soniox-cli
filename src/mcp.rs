@@ -93,10 +93,17 @@ pub fn tool_definitions() -> Vec<Value> {
         json!({
             "name": "soniox_models",
             "title": "List Soniox models",
-            "description": "GET /v1/models for the region: lists available models/languages and validates the stored key (401 means the key was rejected).",
+            "description": "GET /v1/models for the region (also validates the stored key; 401 = rejected). Default detail=summary returns a compact list (id, name, transcription_mode, language_count per model) — the raw response embeds every model's full language list and is large. Use detail=full only when needed; filter/mode/lang/limit narrow the summary.",
             "inputSchema": {
                 "type": "object",
-                "properties": {"region": {"type": "string", "enum": ["us", "eu", "jp", "in"], "default": "us"}},
+                "properties": {
+                    "region": {"type": "string", "enum": ["us", "eu", "jp", "in"], "default": "us"},
+                    "detail": {"type": "string", "enum": ["summary", "full"], "default": "summary"},
+                    "filter": {"type": "string", "description": "Case-insensitive substring match on model id + name."},
+                    "mode": {"type": "string", "description": "Exact transcription_mode: async or real_time."},
+                    "lang": {"type": "string", "description": "Language code the model must support, e.g. en."},
+                    "limit": {"type": "integer", "minimum": 1}
+                },
                 "additionalProperties": false
             },
             "annotations": {"readOnlyHint": true, "openWorldHint": true}
@@ -231,8 +238,28 @@ async fn call_tool(name: &str, args: &Value, default_region: Region) -> Value {
                 Ok(c) => c,
                 Err(e) => return err_result(&e.to_string()),
             };
+            let detail_full = matches!(args.get("detail").and_then(|v| v.as_str()), Some("full"));
             match client.list_models().await {
-                Ok(v) => ok_result(v),
+                Ok(v) => {
+                    if detail_full {
+                        ok_result(v)
+                    } else {
+                        let limit = match args.get("limit") {
+                            None => None,
+                            Some(x) => match x.as_u64() {
+                                Some(n) if n >= 1 => Some(n as usize),
+                                _ => return err_result("limit must be an integer >= 1"),
+                            },
+                        };
+                        let filter = crate::client::ModelFilter {
+                            text: args.get("filter").and_then(|x| x.as_str()).map(|s| s.to_string()),
+                            mode: args.get("mode").and_then(|x| x.as_str()).map(|s| s.to_string()),
+                            lang: args.get("lang").and_then(|x| x.as_str()).map(|s| s.to_string()),
+                            limit,
+                        };
+                        ok_result(crate::client::summarize_models(&v, region.code(), &filter))
+                    }
+                }
                 Err(ClientError::Api(e)) if e.http_status == 401 => {
                     err_result("API key rejected; run `soniox auth login`")
                 }

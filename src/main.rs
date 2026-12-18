@@ -37,9 +37,24 @@ enum Commands {
         /// API region.
         #[arg(long, value_enum, default_value_t = Region::Us)]
         region: Region,
-        /// Compact single-line JSON (default: pretty-printed JSON).
+        /// Compact single-line JSON summary (default output is a human summary).
         #[arg(long = "json")]
         json: bool,
+        /// Full raw /v1/models response instead of the summary.
+        #[arg(long = "full")]
+        full: bool,
+        /// Keep only models whose id/name contains this text (case-insensitive).
+        #[arg(long = "filter", value_name = "TEXT")]
+        filter: Option<String>,
+        /// Keep only models with this transcription_mode (async | real_time).
+        #[arg(long = "mode", value_name = "MODE")]
+        mode: Option<String>,
+        /// Keep only models supporting this language code (e.g. en).
+        #[arg(long = "lang", value_name = "CODE")]
+        lang: Option<String>,
+        /// Cap the number of returned models (after filtering).
+        #[arg(long = "limit", value_name = "N")]
+        limit: Option<usize>,
     },
     /// Diagnose local setup for humans and agents (auth source, config
     /// permissions, optional online key probe). Never prints the full key.
@@ -295,7 +310,7 @@ fn cmd_logout() -> i32 {
     }
 }
 
-async fn cmd_models(region: Region, json: bool) -> i32 {
+async fn cmd_models(region: Region, json: bool, full: bool, filter: Option<String>, mode: Option<String>, lang: Option<String>, limit: Option<usize>) -> i32 {
     let r = resolve();
     print_warnings(&r.warnings);
     let Some(key) = r.key else { return auth_missing() };
@@ -306,11 +321,33 @@ async fn cmd_models(region: Region, json: bool) -> i32 {
     // Re-resolve key string for redaction via a fresh masked check: client errors are pre-redacted.
     match client.list_models().await {
         Ok(v) => {
-            let rendered = if json { serde_json::to_string(&v) } else { serde_json::to_string_pretty(&v) };
-            match rendered {
-                Ok(s) => { println!("{s}"); 0 }
-                Err(e) => { eprintln!("error: could not render response: {e}"); 1 }
+            if full {
+                let rendered = if json { serde_json::to_string(&v) } else { serde_json::to_string_pretty(&v) };
+                return match rendered {
+                    Ok(s) => { println!("{s}"); 0 }
+                    Err(e) => { eprintln!("error: could not render response: {e}"); 1 }
+                };
             }
+            let filter = client::ModelFilter { text: filter, mode, lang, limit };
+            let summary = client::summarize_models(&v, region.code(), &filter);
+            if json {
+                println!("{summary}");
+                return 0;
+            }
+            let total = summary["total_models"].as_u64().unwrap_or(0);
+            let count = summary["model_count"].as_u64().unwrap_or(0);
+            println!("{count} model(s) in region {} ({total} total)", region.code());
+            if let Some(models) = summary["models"].as_array() {
+                for m in models {
+                    let id = m.get("id").and_then(|x| x.as_str()).unwrap_or("?");
+                    let md = m.get("transcription_mode").and_then(|x| x.as_str()).unwrap_or("?");
+                    let name = m.get("name").and_then(|x| x.as_str()).unwrap_or("");
+                    let langs = m.get("language_count").and_then(|x| x.as_u64()).unwrap_or(0);
+                    println!("  {id:<24} {md:<10} {name} ({langs} languages)");
+                }
+            }
+            eprintln!("[soniox] summary view — use --full for the raw response, --filter/--mode/--lang/--limit to narrow");
+            0
         }
         Err(ClientError::Api(e)) if e.http_status == 401 => {
             eprintln!("error: API key rejected; run `soniox auth login`");
@@ -522,7 +559,7 @@ async fn real_main() -> i32 {
             AuthCommands::Status { json } => cmd_status(json),
             AuthCommands::Logout => cmd_logout(),
         },
-        Commands::Models { region, json } => cmd_models(region, json).await,
+        Commands::Models { region, json, full, filter, mode, lang, limit } => cmd_models(region, json, full, filter, mode, lang, limit).await,
         Commands::Doctor { json, online, region } => cmd_doctor(json, online, region).await,
         Commands::Mcp { command } => match command {
             McpCommands::Serve { region } => mcp::serve(region).await,

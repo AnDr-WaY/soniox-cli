@@ -130,6 +130,178 @@ pub fn parse_api_error(http_status: u16, body: &str, key: &ApiKey) -> ApiError {
     }
 }
 
+/// Filters for [`summarize_models`]. All present filters must match (AND).
+#[derive(Debug, Clone, Default)]
+pub struct ModelFilter {
+    /// Case-insensitive substring match on model id + name.
+    pub text: Option<String>,
+    /// Exact `transcription_mode` match (e.g. `async`, `real_time`).
+    pub mode: Option<String>,
+    /// Keep only models listing this language code (e.g. `en`).
+    pub lang: Option<String>,
+    /// Cap on returned models, applied after filtering.
+    pub limit: Option<usize>,
+}
+
+/// Compact, agent-friendly view of a raw `GET /v1/models` response.
+///
+/// The raw response is a wall of text (every model embeds its full
+/// language list). The summary keeps each model's scalar fields, replaces
+/// array fields with `<field>_count`, drops nulls, and — when a `lang`
+/// filter matches — attaches the single matched language object. Use the
+/// raw response (`--full`) when the full lists are actually needed.
+pub fn summarize_models(raw: &Value, region: &str, filter: &ModelFilter) -> Value {
+    let models = raw
+        .get("models")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let total = models.len();
+    let needle = filter.text.as_ref().map(|s| s.to_ascii_lowercase());
+
+    let mut matched: Vec<Value> = Vec::new();
+    for m in &models {
+        let id = m.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        let name = m.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        if let Some(n) = &needle {
+            let hay = format!("{id} {name}").to_ascii_lowercase();
+            if !hay.contains(n.as_str()) {
+                continue;
+            }
+        }
+        if let Some(mode) = &filter.mode {
+            if m.get("transcription_mode").and_then(|v| v.as_str()) != Some(mode.as_str()) {
+                continue;
+            }
+        }
+        let mut entry = serde_json::Map::new();
+        let mut lang_hit: Option<Value> = None;
+        if let Some(obj) = m.as_object() {
+            for (k, v) in obj {
+                match k.as_str() {
+                    // Collapse big arrays to counts; surface one matched language.
+                    "languages" => {
+                        let arr = v.as_array().cloned().unwrap_or_default();
+                        entry.insert("language_count".to_string(), serde_json::json!(arr.len()));
+                        if let Some(want) = &filter.lang {
+                            for lang in &arr {
+                                if lang.get("code").and_then(|c| c.as_str())
+                                    .map(|c| c.eq_ignore_ascii_case(want))
+                                    .unwrap_or(false)
+                                {
+                                    lang_hit = Some(lang.clone());
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    "translation_targets" | "two_way_translation_pairs" => {
+                        let n = v.as_array().map(|a| a.len()).unwrap_or(0);
+                        if n > 0 {
+                            entry.insert(format!("{k}_count"), serde_json::json!(n));
+                        }
+                    }
+                    _ => {
+                        if v.is_array() {
+                            let n = v.as_array().map(|a| a.len()).unwrap_or(0);
+                            entry.insert(format!("{k}_count"), serde_json::json!(n));
+                        } else if !v.is_null() {
+                            entry.insert(k.clone(), v.clone());
+                        }
+                    }
+                }
+            }
+        }
+        if filter.lang.is_some() {
+            match lang_hit {
+                Some(lang) => {
+                    entry.insert("matched_language".to_string(), lang);
+                }
+                None => continue,
+            }
+        }
+        matched.push(Value::Object(entry));
+    }
+
+    let matched_total = matched.len();
+    let truncated = match filter.limit {
+        Some(n) if matched.len() > n => {
+            matched.truncate(n);
+            true
+        }
+        _ => false,
+    };
+
+    let mut filters = serde_json::Map::new();
+    if let Some(t) = &filter.text {
+        filters.insert("filter".to_string(), serde_json::json!(t));
+    }
+    if let Some(m) = &filter.mode {
+        filters.insert("mode".to_string(), serde_json::json!(m));
+    }
+    if let Some(l) = &filter.lang {
+        filters.insert("lang".to_string(), serde_json::json!(l));
+    }
+    if let Some(n) = filter.limit {
+        filters.insert("limit".to_string(), serde_json::json!(n));
+    }
+
+    serde_json::json!({
+        "region": region,
+        "model_count": matched.len(),
+        "total_models": total,
+        "truncated": truncated,
+        "filters": filters,
+        "models": matched,
+        "hint": "Summary view. Use --full (CLI) or detail=full (MCP) for the raw /v1/models response."
+    })
+}
+
+#[cfg(test)]
+mod summarize_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn fixture() -> Value {
+        json!({"models": [
+            {"id": "stt-async-v6", "name": "Speech-to-Text Async v6", "transcription_mode": "async",
+             "context_version": 2, "supports_endpoint_sensitivity": true, "aliased_model_id": null,
+             "languages": [{"code": "en", "name": "English"}, {"code": "de", "name": "German"}],
+             "translation_targets": [], "two_way_translation_pairs": [{"a": "en", "b": "de"}]},
+            {"id": "stt-rt-v6", "name": "Speech-to-Text Real-time v6", "transcription_mode": "real_time",
+             "languages": [{"code": "fr", "name": "French"}],
+             "translation_targets": [], "two_way_translation_pairs": []}
+        ]})
+    }
+
+    #[test]
+    fn summary_collapses_arrays_and_drops_nulls() {
+        let s = summarize_models(&fixture(), "us", &ModelFilter::default());
+        assert_eq!(s["model_count"], 2);
+        assert_eq!(s["total_models"], 2);
+        let m0 = &s["models"][0];
+        assert_eq!(m0["language_count"], 2);
+        assert_eq!(m0["two_way_translation_pairs_count"], 1);
+        assert!(m0.get("languages").is_none());
+        assert!(m0.get("aliased_model_id").is_none());
+        assert_eq!(m0["supports_endpoint_sensitivity"], true);
+    }
+
+    #[test]
+    fn summary_filters_by_mode_lang_text_and_limit() {
+        let by_mode = summarize_models(&fixture(), "us", &ModelFilter { mode: Some("async".into()), ..Default::default() });
+        assert_eq!(by_mode["model_count"], 1);
+        assert_eq!(by_mode["models"][0]["id"], "stt-async-v6");
+
+        let by_lang = summarize_models(&fixture(), "eu", &ModelFilter { lang: Some("DE".into()), ..Default::default() });
+        assert_eq!(by_lang["model_count"], 1);
+        assert_eq!(by_lang["models"][0]["matched_language"]["code"], "de");
+
+        let by_text = summarize_models(&fixture(), "us", &ModelFilter { text: Some("real-time".into()), limit: Some(1), ..Default::default() });
+        assert_eq!(by_text["model_count"], 1);
+        assert_eq!(by_text["filters"]["limit"], 1);
+    }
+}
 pub struct SonioxClient {
     http: reqwest::Client,
     base: String,
@@ -170,6 +342,7 @@ impl SonioxClient {
         let resp = self.check(resp).await?;
         resp.json::<Value>().await.map_err(|e| self.transport_err(e))
     }
+
 
     /// POST /v1/files (multipart, part `file`) → file id.
     pub async fn upload_file(&self, path: &Path) -> ClientResult<String> {
