@@ -1,0 +1,49 @@
+# Install Soniox CLI with your coding agent
+
+Unofficial project — not affiliated with, endorsed by, or sponsored by
+Soniox. Provided "as is", without warranty; see the disclaimer in
+[README.md](../README.md).
+
+## Copy-paste prompt
+
+Copy everything in the block below into your coding agent (Claude Code,
+OpenCode, Codex, Cursor, …):
+
+```text
+Install the unofficial Soniox CLI for me: reuse the checkout at ~/Code/soniox-cli if it exists, otherwise clone the private repo with `gh repo clone AnDr-WaY/soniox-cli ~/Code/soniox-cli`. Build and install it with `cargo install --path .`, verify `soniox --version` and `soniox doctor --json`, wire the MCP server (`soniox mcp serve`) into your own MCP config, and run `soniox models` once to confirm the summary output. NEVER ask me for my API key in chat and never pass a key as a command-line argument — if `soniox auth status` shows unauthenticated, stop and tell me to run `soniox auth login` myself in a terminal, then re-run verification.
+```
+
+## What the agent should do (the prompt, expanded)
+
+1. **Locate or clone.** Reuse `~/Code/soniox-cli` if present (check
+   `git status` is clean-ish; don't discard the user's changes). Otherwise
+   clone the private repo: `gh repo clone AnDr-WaY/soniox-cli ~/Code/soniox-cli`
+   (needs `gh auth` for account `AnDr-WaY`).
+2. **Build and install.** `cargo build --release` then
+   `cargo install --path .` — this puts one canonical binary at
+   `~/.cargo/bin/soniox`. Always use that path afterwards (macOS Keychain
+   trusts binaries by path/code identity; mixing `target/release/soniox`
+   and the installed copy causes repeated password prompts).
+3. **Verify (no key needed yet).** `soniox --version`, `soniox --help`,
+   `soniox doctor --json`. If `authenticated` is `false`, STOP before any
+   API call and tell the user to run `soniox auth login` themselves in a
+   terminal. Never ask for the key in chat, never accept a key as an
+   argument, never echo a key. Masked form (`••••last4`) only.
+4. **Verify (with key).** After the user logs in: `soniox doctor --online`
+   should end with an `ok` api_probe; `soniox models` should print the
+   short summary (13 models, one line each); `soniox models --lang en
+   --mode async` narrows it. If the user clicks a macOS Keychain prompt,
+   they should choose **Always Allow** for `~/.cargo/bin/soniox`.
+5. **Wire the MCP server** into the agent's own config so the agent can
+   call `soniox_auth_status`, `soniox_models`, `soniox_transcribe_file`,
+   and `soniox_transcribe_url` directly. Examples:
+   - OpenCode (`opencode.json`): `"soniox": { "type": "local", "command": ["soniox", "mcp", "serve"] }` under `mcp.servers` (or an absolute path to `~/.cargo/bin/soniox`).
+   - Claude Code: `claude mcp add soniox -- soniox mcp serve`
+   - Generic clients: use the `.mcp.json` shipped in this repo.
+6. **Smoke test.** `cargo test` in the repo is hermetic (fake tokens only)
+   and must pass. Optionally transcribe a tiny generated sample:
+   `say -o /tmp/hello.aiff "Hello, this is a test."` then
+   `soniox transcribe /tmp/hello.aiff` and confirm the transcript text.
+7. **Report back:** installed binary path/version, MCP registered yes/no,
+   auth source (masked) or "pending user login", and any failures verbatim
+   (redacted — API errors include `error_type` and `request_id`).

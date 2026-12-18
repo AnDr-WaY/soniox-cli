@@ -39,6 +39,16 @@ soniox mcp serve                    # MCP-сервер для кодирующи
 
 Версия 1 ориентирована на безопасное хранение ключа API, проверки модели и региона, а также асинхронную транскрипцию файлов и URL. Потоковая передача через WebSocket в реальном времени, захват с микрофона и выпуск временных ключей запланированы на более поздние версии (см. [Дорожная карта](#roadmap)).
 
+## Установка через вашего кодирующего агента
+
+Скопируйте эту одну строку вашему кодирующему агенту — он установит CLI за вас:
+
+```text
+Install the unofficial Soniox CLI for me: reuse the checkout at ~/Code/soniox-cli if it exists, otherwise clone the private repo with `gh repo clone AnDr-WaY/soniox-cli ~/Code/soniox-cli`. Build and install it with `cargo install --path .`, verify `soniox --version` and `soniox doctor --json`, wire the MCP server (`soniox mcp serve`) into your own MCP config, and run `soniox models` once to confirm the summary output. NEVER ask me for my API key in chat and never pass a key as a command-line argument — if `soniox auth status` shows unauthenticated, stop and tell me to run `soniox auth login` myself in a terminal, then re-run verification.
+```
+
+Подробности: [docs/AGENT_INSTALL.md](docs/AGENT_INSTALL.md).
+
 ## Установка / сборка
 
 Из репозитория после его клонирования:
