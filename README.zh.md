@@ -41,7 +41,10 @@
 将下面这一行复制到你的编码代理中，它会为你安装 CLI：
 
 ```text
-Install the unofficial Soniox CLI for me: reuse the checkout at ~/Code/soniox-cli if it exists, otherwise clone the private repo with `gh repo clone AnDr-WaY/soniox-cli ~/Code/soniox-cli`. Build and install it with `cargo install --path .`, verify `soniox --version` and `soniox doctor --json`, wire the MCP server (`soniox mcp serve`) into your own MCP config, and run `soniox models` once to confirm the summary output. NEVER ask me for my API key in chat and never pass a key as a command-line argument — if `soniox auth status` shows unauthenticated, stop and tell me to run `soniox docs/AGENT_INSTALL.md](docs/AGENT_INSTALL.md).
+Install the unofficial Soniox CLI for me: reuse the checkout at ~/Code/soniox-cli if it exists, otherwise clone the private repo with `gh repo clone AnDr-WaY/soniox-cli ~/Code/soniox-cli`. Build and install it with `cargo install --path .`, verify `soniox --version` and `soniox doctor --json`, wire the MCP server (`soniox mcp serve`) into your own MCP config, and run `soniox models` once to confirm the summary output. NEVER ask me for my API key in chat and never pass a key as a command-line argument — if `soniox auth status` shows unauthenticated, stop and tell me to run `soniox auth login` myself in a terminal, then re-run verification.
+```
+
+详情：[docs/AGENT_INSTALL.md](docs/AGENT_INSTALL.md).
 
 ## 快速开始
 
