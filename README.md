@@ -1,6 +1,10 @@
 # soniox-cli
 
+[English](README.md) · [Русский](README.ru.md)
+
 A Rust command-line client for [Soniox](https://soniox.com) speech-to-text.
+
+![Soniox CLI demo](docs/assets/soniox-demo.gif)
 
 Version 1 focuses on secure API-key storage, model/region checks, and
 asynchronous transcription of files and URLs. Real-time WebSocket streaming,
@@ -272,3 +276,7 @@ Not part of v1 — planned for later versions:
 | `429` `limit_exceeded` | Rate limit, concurrency limit, or quota for the project/region has been exceeded. | Wait and retry; reduce parallel jobs. If it persists, check usage and limits for the project in the Console. |
 | Refusal mentioning config permissions | `~/.config/soniox/` or `config.json` has permissions looser than `0700`/`0600`, or the path is a symlink. The CLI fails closed rather than reading a broadly readable credential file. | `chmod 700 ~/.config/soniox && chmod 600 ~/.config/soniox/config.json`, and replace any symlink with a regular file/directory, then retry. |
 | Keychain unavailable | macOS Keychain could not be used (access prompt denied, keychain locked, or a non-macOS/headless environment). | The CLI falls back to `~/.config/soniox/config.json` (mode `0600` in a `0700` directory). Alternatively, export `SONIOX_API_KEY` for the process and skip stored credentials entirely. |
+
+## License
+
+MIT — see [LICENSE](LICENSE). Unofficial client; not affiliated with Soniox.
