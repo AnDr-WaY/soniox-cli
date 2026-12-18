@@ -2,8 +2,7 @@
 
 # soniox-cli
 
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![License: Apache 2.0](https://img.shields.io/badge/license-Apache_2.0-blue.svg)](LICENSE-APACHE)
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache_2.0-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-1.99%2B-dea584?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Platform](https://img.shields.io/badge/platform-macOS-lightgrey.svg)](#)
 [![Version](https://img.shields.io/badge/version-1.0.0-lightgrey.svg)](#)
@@ -248,7 +247,4 @@ SONIOX_API_KEY=… cargo test -- --ignored
 
 ## Лицензия
 
-Двойное лицензирование — по вашему выбору:
-
-- Лицензия MIT — см. [LICENSE](LICENSE), или
-- Лицензия Apache версии 2.0 — см. [LICENSE-APACHE](LICENSE-APACHE).
+Лицензия Apache версии 2.0 — см. [LICENSE](LICENSE).

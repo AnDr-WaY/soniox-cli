@@ -2,8 +2,7 @@
 
 # soniox-cli
 
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![License: Apache 2.0](https://img.shields.io/badge/license-Apache_2.0-blue.svg)](LICENSE-APACHE)
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache_2.0-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-1.99%2B-dea584?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Platform](https://img.shields.io/badge/platform-macOS-lightgrey.svg)](#)
 [![Version](https://img.shields.io/badge/version-1.0.0-lightgrey.svg)](#)
@@ -335,7 +334,4 @@ sending audio.
 
 ## License
 
-Dual-licensed at your option under either:
-
-- MIT License — see [LICENSE](LICENSE), or
-- Apache License, Version 2.0 — see [LICENSE-APACHE](LICENSE-APACHE).
+Licensed under the Apache License, Version 2.0 — see [LICENSE](LICENSE).

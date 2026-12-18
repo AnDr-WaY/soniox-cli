@@ -3,7 +3,7 @@ name = "soniox-cli"
 version = "0.1.0"
 edition = "2024"
 description = "Unofficial Soniox CLI: auth, models, file transcription"
-license = "MIT"
+license = "Apache-2.0"
 
 [[bin]]
 name = "soniox"
